@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Acceso de miembro{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block content %}
+<div class="auth-card">
+  <div class="step">Paso 2 de 2 · {{ company.name }}</div>
+  <h1>¿Quién eres?</h1>
+  <p class="muted">Entra con tu usuario personal del equipo.</p>
+  <form method="post" class="form">
+    <label>Usuario<input name="username" autocomplete="username" required autofocus></label>
+    <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn btn-primary" type="submit">Entrar al tablero</button>
+  </form>
+  <div class="auth-links">
+    <a class="small-link" href="{{ url_for('company_admin') if is_admin else url_for('company_admin_access') }}">Administrar empresa</a>
+    <a class="small-link" href="{{ url_for('logout_company') }}">Cerrar sesión de empresa</a>
+  </div>
+</div>
+{% endblock %}

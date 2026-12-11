@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Cuenta maestra{% endblock %}
+{% block header %}
+<header class="topbar topbar-master">
+  <div class="brand"><span class="logo">★</span> Cuenta maestra</div>
+  <div class="topbar-right"><a class="btn btn-ghost" href="{{ url_for('master_logout') }}">Salir</a></div>
+</header>
+{% endblock %}
+{% block content %}
+<section class="panel">
+  <h2>Empresas</h2>
+  <p class="muted small">Al desactivar una empresa, ella y todos sus miembros pierden el acceso de inmediato.</p>
+  <form id="companyForm" class="inline-form">
+    <input name="name" placeholder="Nombre de la empresa" required>
+    <input name="username" placeholder="Usuario de empresa" required>
+    <input name="password" type="password" placeholder="Contraseña (mín. 8)" minlength="8" required>
+    <button class="btn btn-primary">Crear empresa</button>
+  </form>
+  <table class="table"><thead><tr><th>Empresa</th><th>Usuario</th><th>Miembros</th><th>Acceso</th><th></th></tr></thead>
+    <tbody id="companyRows"></tbody></table>
+</section>
+
+<section class="panel">
+  <h2>Tareas preestablecidas globales</h2>
+  <form id="presetForm" class="inline-form">
+    <input name="title" placeholder="Nombre de la tarea" required>
+    <input name="description" placeholder="Descripción (opcional)">
+    <button class="btn btn-primary">Agregar</button>
+  </form>
+  <ul id="presetList" class="list"></ul>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='master.js') }}"></script>{% endblock %}

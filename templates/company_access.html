@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Administración{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block content %}
+<div class="auth-card">
+  <div class="step">{{ company.name }}</div>
+  <h1>Administración</h1>
+  <p class="muted">Confirma la contraseña de la empresa para administrar miembros y tareas preestablecidas.</p>
+  <form method="post" class="form">
+    <label>Contraseña de empresa<input name="password" type="password" required autofocus></label>
+    <button class="btn btn-primary" type="submit">Continuar</button>
+  </form>
+  <a class="small-link" href="{{ url_for('member_login') }}">← Volver</a>
+</div>
+{% endblock %}

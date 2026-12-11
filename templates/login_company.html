@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Acceso de empresa{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block content %}
+<div class="auth-card">
+  <div class="step">Paso 1 de 2</div>
+  <h1>Acceso de empresa</h1>
+  <p class="muted">Ingresa con la cuenta de tu empresa.</p>
+  <form method="post" class="form">
+    <label>Usuario de empresa<input name="username" autocomplete="organization" required autofocus></label>
+    <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn btn-primary" type="submit">Entrar</button>
+  </form>
+  <a class="small-link" href="{{ url_for('master_login') }}">Cuenta maestra</a>
+</div>
+{% endblock %}

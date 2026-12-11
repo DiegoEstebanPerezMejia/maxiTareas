@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Tablero{% endblock %}
+{% block main_class %}board-main{% endblock %}
+{% block header %}
+<header class="topbar">
+  <div class="brand"><span class="logo">✓</span> {{ company.name }}</div>
+  <div class="topbar-right">
+    <label class="toggle"><input type="checkbox" id="showDone" checked> Mostrar completadas</label>
+    <button class="btn btn-primary" id="newTaskBtn">+ Asignar tarea</button>
+    <span class="who">{{ me.name }}</span>
+    <a class="btn btn-ghost" href="{{ url_for('logout_member') }}">Salir</a>
+  </div>
+</header>
+{% endblock %}
+{% block content %}
+<div class="legend">
+  <span><i class="dot dot-pendiente"></i> Pendiente</span>
+  <span><i class="dot dot-en_proceso"></i> En proceso</span>
+  <span><i class="dot dot-completada"></i> Completada</span>
+</div>
+<div id="board" class="board" aria-live="polite"><p class="muted">Cargando…</p></div>
+
+<dialog id="taskDialog" class="dialog">
+  <form id="taskForm" method="dialog" class="form">
+    <h2>Asignar tarea</h2>
+    <label>Asignar a<select name="assigned_to" id="assignee" required></select></label>
+    <fieldset class="segmented">
+      <legend>Tipo de tarea</legend>
+      <label><input type="radio" name="mode" value="preset" checked> Preestablecida</label>
+      <label><input type="radio" name="mode" value="free"> Texto libre</label>
+    </fieldset>
+    <div id="presetFields">
+      <label>Tarea<select name="preset_id" id="presetSelect"></select></label>
+      <p class="muted small" id="presetHint"></p>
+    </div>
+    <div id="freeFields" hidden>
+      <label>Título<input name="title" maxlength="200"></label>
+    </div>
+    <label>Detalles (opcional)<textarea name="description" rows="3" maxlength="2000"></textarea></label>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="cancelTask">Cancelar</button>
+      <button type="submit" class="btn btn-primary">Asignar</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='board.js') }}"></script>{% endblock %}

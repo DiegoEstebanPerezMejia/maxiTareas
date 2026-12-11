@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Administrar empresa{% endblock %}
+{% block header %}
+<header class="topbar">
+  <div class="brand"><span class="logo">✓</span> {{ company.name }} · Administración</div>
+  <div class="topbar-right">
+    <a class="btn btn-primary" href="{{ url_for('member_login') }}">Ir al acceso de miembros</a>
+    <a class="btn btn-ghost" href="{{ url_for('logout_company') }}">Cerrar sesión de empresa</a>
+  </div>
+</header>
+{% endblock %}
+{% block content %}
+<section class="panel">
+  <h2>Miembros del equipo</h2>
+  <form id="memberForm" class="inline-form">
+    <input name="name" placeholder="Nombre completo" required>
+    <input name="username" placeholder="Usuario" required>
+    <input name="password" type="password" placeholder="Contraseña (mín. 6)" minlength="6" required>
+    <button class="btn btn-primary">Agregar miembro</button>
+  </form>
+  <table class="table"><thead><tr><th>Nombre</th><th>Usuario</th><th>Estado</th><th></th></tr></thead>
+    <tbody id="memberRows"></tbody></table>
+</section>
+
+<section class="panel">
+  <h2>Tareas preestablecidas</h2>
+  <p class="muted small">Las marcadas como “global” las define la cuenta maestra para todas las empresas.</p>
+  <form id="presetForm" class="inline-form">
+    <input name="title" placeholder="Nombre de la tarea" required>
+    <input name="description" placeholder="Descripción (opcional)">
+    <button class="btn btn-primary">Agregar</button>
+  </form>
+  <ul id="presetList" class="list"></ul>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='company_admin.js') }}"></script>{% endblock %}
