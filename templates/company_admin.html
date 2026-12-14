@@ -4,22 +4,52 @@
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ company.name }} · Administración</div>
   <div class="topbar-right">
-    <a class="btn btn-primary" href="{{ url_for('member_login') }}">Ir al acceso de miembros</a>
-    <a class="btn btn-ghost" href="{{ url_for('logout_company') }}">Cerrar sesión de empresa</a>
+    <a class="btn btn-primary" href="{{ url_for('board') }}">Ver tablero</a>
+    <a class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
 </header>
 {% endblock %}
 {% block content %}
 <section class="panel">
-  <h2>Miembros del equipo</h2>
+  <h2>Reglas de asignación</h2>
+  <ul class="rules">
+    <li>Cada miembro puede asignarse tareas a sí mismo y a <strong>todas las personas que dependen de él</strong> (directa o indirectamente) según el jefe directo.</li>
+    <li>Quien tenga <strong>“Asigna a todos”</strong> puede asignar a cualquier miembro de la empresa.</li>
+    <li>Esta cuenta de empresa puede asignar a cualquiera.</li>
+  </ul>
+  <label class="toggle"><input type="checkbox" id="allowPeers"> Permitir que compañeros con el mismo jefe directo se asignen tareas entre sí</label>
+</section>
+
+<section class="panel">
+  <h2>Equipos</h2>
+  <form id="teamForm" class="inline-form">
+    <input name="name" placeholder="Nombre del equipo (p. ej. Ventas)" required>
+    <button class="btn btn-primary">Crear equipo</button>
+  </form>
+  <ul id="teamList" class="list"></ul>
+</section>
+
+<section class="panel">
+  <h2>Miembros y jerarquía</h2>
+  <p class="muted small">Cada miembro entra directamente con su usuario y contraseña. Los usuarios son únicos en todo el sistema.</p>
   <form id="memberForm" class="inline-form">
     <input name="name" placeholder="Nombre completo" required>
-    <input name="username" placeholder="Usuario" required>
+    <input name="username" placeholder="Usuario (sin espacios)" pattern="[A-Za-z0-9._\-]+" required>
     <input name="password" type="password" placeholder="Contraseña (mín. 6)" minlength="6" required>
+    <select name="team_id" class="team-select"></select>
+    <select name="manager_id" class="manager-select"></select>
     <button class="btn btn-primary">Agregar miembro</button>
   </form>
-  <table class="table"><thead><tr><th>Nombre</th><th>Usuario</th><th>Estado</th><th></th></tr></thead>
+  <div class="table-wrap">
+  <table class="table"><thead><tr><th>Miembro</th><th>Equipo</th><th>Jefe directo</th><th>Asigna a todos</th><th>Puede asignar a</th><th>Estado</th><th></th></tr></thead>
     <tbody id="memberRows"></tbody></table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>Organigrama</h2>
+  <p class="muted small">Las flechas de mando van de arriba hacia abajo: cada persona puede asignar tareas a quienes están debajo de ella.</p>
+  <div id="orgChart" class="org"></div>
 </section>
 
 <section class="panel">

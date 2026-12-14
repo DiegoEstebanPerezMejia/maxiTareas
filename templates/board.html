@@ -5,10 +5,12 @@
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ company.name }}</div>
   <div class="topbar-right">
+    <select id="teamFilter" class="compact" {% if not is_admin %}hidden{% endif %} aria-label="Filtrar por equipo"></select>
     <label class="toggle"><input type="checkbox" id="showDone" checked> Mostrar completadas</label>
     <button class="btn btn-primary" id="newTaskBtn">+ Asignar tarea</button>
-    <span class="who">{{ me.name }}</span>
-    <a class="btn btn-ghost" href="{{ url_for('logout_member') }}">Salir</a>
+    {% if is_admin %}<a class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
+    <span class="who">{{ me.name if me else 'Cuenta de empresa' }}</span>
+    <a class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
 </header>
 {% endblock %}
@@ -17,13 +19,17 @@
   <span><i class="dot dot-pendiente"></i> Pendiente</span>
   <span><i class="dot dot-en_proceso"></i> En proceso</span>
   <span><i class="dot dot-completada"></i> Completada</span>
+  <span>🔒 Bloqueada por una tarea previa</span>
+  <span><i class="line-key line-pending"></i><i class="line-key line-done"></i> Dependencia</span>
+  <span class="muted">{% if is_admin %}Ves todas las tareas de la empresa.{% else %}Solo ves las tareas donde participas o te mencionan.{% endif %}</span>
 </div>
-<div id="board" class="board" aria-live="polite"><p class="muted">Cargando…</p></div>
+<div id="timeline" class="timeline" aria-live="polite"><p class="muted pad">Cargando…</p></div>
 
 <dialog id="taskDialog" class="dialog">
   <form id="taskForm" method="dialog" class="form">
     <h2>Asignar tarea</h2>
     <label>Asignar a<select name="assigned_to" id="assignee" required></select></label>
+    <p class="muted small" id="assignHint"></p>
     <fieldset class="segmented">
       <legend>Tipo de tarea</legend>
       <label><input type="radio" name="mode" value="preset" checked> Preestablecida</label>
@@ -36,7 +42,16 @@
     <div id="freeFields" hidden>
       <label>Título<input name="title" maxlength="200"></label>
     </div>
-    <label>Detalles (opcional)<textarea name="description" rows="3" maxlength="2000"></textarea></label>
+    <label>Detalles (opcional)<textarea name="description" rows="3" maxlength="2000" placeholder="Puedes mencionar con @usuario"></textarea></label>
+    <div class="field">
+      <span class="field-label">Mencionar / involucrar</span>
+      <div id="mentionList" class="chip-picker"></div>
+    </div>
+    <div class="field">
+      <span class="field-label">Depende de (no se podrá iniciar hasta que estas se completen)</span>
+      <input type="search" id="depSearch" placeholder="Buscar tarea…" class="compact">
+      <div id="depList" class="dep-picker"></div>
+    </div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" id="cancelTask">Cancelar</button>
       <button type="submit" class="btn btn-primary">Asignar</button>

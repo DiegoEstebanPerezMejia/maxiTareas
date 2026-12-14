@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Iniciar sesión{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block content %}
+<div class="auth-card">
+  <div class="step">Gestor de tareas</div>
+  <h1>Iniciar sesión</h1>
+  <p class="muted">Entra con tu usuario personal. Si eres el administrador de la empresa, usa el usuario de la empresa.</p>
+  <form method="post" class="form">
+    <label>Usuario<input name="username" autocomplete="username" autocapitalize="none" required autofocus></label>
+    <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn btn-primary" type="submit">Entrar</button>
+  </form>
+  <a class="small-link" href="{{ url_for('master_login') }}">Cuenta maestra</a>
+</div>
+{% endblock %}
