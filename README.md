@@ -2,38 +2,51 @@
 
 Flask + PostgreSQL (Neon) + JavaScript sin frameworks, listo para desplegar en Render.
 
-## Cómo funciona el acceso
+## Acceso (un solo paso)
 
-| Nivel | Cómo entra | Qué puede hacer |
-|---|---|---|
-| **Cuenta maestra** | `/maestra/login` con `MASTER_USERNAME` / `MASTER_PASSWORD` (variables de entorno) | Crear empresas, **dar o quitar acceso**, cambiar sus contraseñas y definir tareas preestablecidas globales |
-| **Empresa** | `/login` (paso 1) con su usuario y contraseña | Abre la sesión de la empresa. Puede administrar miembros (alta, dar/quitar acceso, cambiar contraseña) y sus propias tareas preestablecidas |
-| **Miembro** | Dentro de la sesión de la empresa (paso 2) con su usuario y contraseña | Ver el tablero, asignar tareas a cualquier miembro y marcar **sus** tareas como *en proceso* o *completada* |
+Todos entran por `/login` con **usuario y contraseña**; el sistema reconoce si es la cuenta de una empresa o un miembro. Por eso los usuarios son únicos en todo el sistema.
 
-- Si la cuenta maestra **quita el acceso a una empresa**, todos sus miembros quedan fuera de inmediato (se verifica en cada solicitud), y nadie puede volver a entrar hasta que se reactive.
-- Cuando un miembro entra, la sesión pierde los permisos de administración de la empresa; para volver a administrar se pide de nuevo la contraseña de la empresa.
-- Los datos de cada empresa están aislados: nadie ve ni modifica tareas de otra empresa.
+| Nivel | Qué puede hacer |
+|---|---|
+| **Cuenta maestra** (`/maestra/login`, credenciales en `MASTER_USERNAME` / `MASTER_PASSWORD`) | Crear empresas, **dar o quitar acceso**, cambiar sus contraseñas, tareas preestablecidas globales |
+| **Cuenta de empresa** | Asociar a sus miembros (usuario y contraseña de cada uno), crear equipos, definir la **jerarquía**, ver **todas** las tareas de la empresa y asignar a cualquiera |
+| **Miembro** | Ver solo las tareas donde participa, asignar según la jerarquía y marcar sus tareas como *en proceso* o *completada* |
 
-## Tablero
+Si la cuenta maestra quita el acceso a una empresa, o la empresa desactiva a un miembro, la sesión se cierra en la siguiente acción y no se puede volver a entrar.
 
-- Lista vertical de miembros (tú apareces primero, resaltado) y, junto a cada uno, sus tareas en tarjetas.
-- **Rojo** = pendiente · **Verde** = completada · **Ámbar** = en proceso (si prefieres que "en proceso" también se vea en rojo, cambia `--amber`, `--amber-bg` y `--amber-border` en `static/style.css` por los valores de rojo).
-- Botón **+** en cada fila o **+ Asignar tarea**: se elige entre **tarea preestablecida** (lista global + lista de la empresa) o **texto libre**, más detalles opcionales.
-- Solo la persona asignada cambia el estado; quien la creó o la persona asignada pueden eliminarla.
-- El tablero se refresca solo cada 20 segundos.
+## Jerarquía: quién asigna a quién
+
+En **Administrar → Miembros y jerarquía** la empresa elige para cada persona su **equipo** y su **jefe directo**. Con eso:
+
+- Cada miembro puede asignarse tareas a sí mismo y a **todas las personas que dependen de él** (directa o indirectamente).
+- **“Asigna a todos”**: excepción para quien deba asignar a cualquiera (p. ej. coordinación).
+- Opción de empresa: **permitir asignar entre compañeros con el mismo jefe directo**.
+- No se permiten ciclos (alguien no puede ser jefe de su propio jefe).
+- La tabla muestra a quién puede asignar cada persona y abajo hay un **organigrama**.
+
+## Tablero en línea de tiempo
+
+- Miembros en vertical; a su lado, las tareas **en el orden en que se asignaron**, una columna por asignación, con fecha y hora arriba. Así se forma la **cascada**.
+- **Rojo** = pendiente · **Ámbar** = en proceso · **Verde** = completada.
+- **Visibilidad:** un miembro solo ve las tareas que tiene asignadas, las que asignó y aquellas en las que lo **mencionan** (con la lista de menciones o escribiendo `@usuario` en el texto). Las tareas ligadas a esas por dependencia aparecen en gris como **contexto**, sin descripción ni acciones, para que entienda el proceso.
+- **Dependencias:** al asignar se marca “Depende de”. Una **flecha** une la tarea previa con la que la espera (verde continua si la previa ya se completó; roja punteada si sigue pendiente). La tarea dependiente queda **🔒 Bloqueada**: no puede pasar a *en proceso* ni a *completada* hasta que se completen las previas (también lo valida el servidor).
+- **→ Siguiente paso** en una tarjeta crea una tarea que depende de ella, para armar procesos rápido.
+- Al pasar el mouse por una tarea se resalta su proceso completo.
+- Para asignar se elige tarea **preestablecida** o **texto libre**.
 
 ## Estructura
 
 ```
-app.py              Rutas, sesiones, permisos y API JSON
-models.py           Tablas: companies, members, preset_tasks, tasks
-templates/          Pantallas (Jinja2)
+app.py              Rutas, sesiones, jerarquía, visibilidad y API JSON
+models.py           Tablas + migración automática
+templates/          login, board (línea de tiempo), company_admin, master
 static/             style.css, common.js, board.js, company_admin.js, master.js
 render.yaml         Blueprint de Render
-requirements.txt
 ```
 
-Las tablas se crean solas al arrancar (`db.create_all()`).
+### Actualizar una base que ya tenía la versión anterior
+
+No hay que hacer nada: al arrancar, la app crea las tablas nuevas (`teams`, `task_mentions`, `task_dependencies`) y agrega las columnas que falten. Si en la versión anterior dos empresas tenían miembros con el **mismo usuario**, cámbiale el usuario a uno de ellos para que el acceso en un solo paso no sea ambiguo (mientras tanto, cada uno entra con su propia contraseña).
 
 ## Correr en local
 
@@ -41,53 +54,50 @@ Las tablas se crean solas al arrancar (`db.create_all()`).
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 export MASTER_USERNAME=admin MASTER_PASSWORD=cambia-esto   # Windows: set VAR=valor
-# Sin DATABASE_URL usa SQLite local; para probar con Neon:
+# Sin DATABASE_URL usa SQLite local; para Neon:
 # export DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require"
 python app.py
 ```
 
-Abre http://localhost:5000/maestra/login, crea una empresa y luego entra con ella en http://localhost:5000/login.
+1. http://localhost:5000/maestra/login → crea una empresa.
+2. http://localhost:5000/login con el usuario de la empresa → crea equipos y miembros con su jefe directo.
+3. Cada miembro entra en http://localhost:5000/login con su propio usuario.
 
 ## Desplegar
 
-### 1. Neon
+### Neon
 1. Crea un proyecto en https://console.neon.tech.
-2. En **Connection Details** copia la cadena de conexión **pooled** (el host contiene `-pooler`). Se ve así:
+2. Copia la cadena de conexión **pooled** (host con `-pooler`):
    `postgresql://usuario:password@ep-xxxx-pooler.region.aws.neon.tech/neondb?sslmode=require`
 
-La app convierte automáticamente `postgresql://` al driver `psycopg` y usa `pool_pre_ping` para que no falle cuando Neon suspende la base por inactividad.
-
-### 2. Render
+### Render
 1. Sube esta carpeta a un repositorio de GitHub.
-2. En Render: **New → Blueprint**, elige el repositorio (usa `render.yaml`).
-3. Llena las variables que pide:
-   - `DATABASE_URL` → la cadena de Neon
-   - `MASTER_USERNAME` y `MASTER_PASSWORD` → credenciales de la cuenta maestra
-   - `SECRET_KEY` se genera sola.
-4. Al terminar, entra a `https://tu-app.onrender.com/maestra/login`.
+2. **New → Blueprint** y elige el repositorio (usa `render.yaml`).
+3. Llena `DATABASE_URL`, `MASTER_USERNAME` y `MASTER_PASSWORD` (`SECRET_KEY` se genera sola).
 
-Alternativa sin Blueprint: **New → Web Service**, Build `pip install -r requirements.txt`, Start `gunicorn app:app --workers 2 --bind 0.0.0.0:$PORT`, y agrega las mismas variables.
+Sin Blueprint: **New → Web Service**, Build `pip install -r requirements.txt`, Start `gunicorn app:app --workers 2 --bind 0.0.0.0:$PORT`, mismas variables.
 
 > En el plan gratuito de Render el servicio se duerme tras unos minutos sin uso; la primera visita después tarda ~30–60 s.
 
 ## Seguridad incluida
 
-- Contraseñas con hash (scrypt de Werkzeug); nunca se guardan en texto plano.
-- Cookies de sesión `HttpOnly`, `SameSite=Lax` y `Secure` en Render; sesiones de 12 h.
-- La API exige el encabezado `X-Requested-With` en escrituras (protección CSRF).
-- El HTML se arma con `textContent`, así que un título de tarea no puede inyectar código.
+- Contraseñas con hash (scrypt); cookies `HttpOnly`, `SameSite=Lax` y `Secure` en Render; sesiones de 12 h.
+- Permisos de jerarquía, visibilidad y bloqueo por dependencias se validan en el servidor, no solo en la pantalla.
+- Encabezado obligatorio en escrituras de la API (protección CSRF) y HTML armado con `textContent` (sin inyección).
 
-**Recomendado antes de producción:** limitar intentos de login (p. ej. `Flask-Limiter`) y usar una contraseña maestra larga.
+**Recomendado antes de producción:** limitar intentos de login (p. ej. `Flask-Limiter`).
 
-## API (por si quieres conectar otra app)
+## API
 
 | Método | Ruta | Quién |
 |---|---|---|
-| GET | `/api/tablero` | miembro |
-| POST | `/api/tareas` `{assigned_to, preset_id}` o `{assigned_to, title, description}` | miembro |
-| PATCH | `/api/tareas/<id>` `{status: pendiente\|en_proceso\|completada}` | miembro asignado |
-| DELETE | `/api/tareas/<id>` | creador o asignado |
-| GET/POST | `/api/empresa/miembros` · PATCH `/api/empresa/miembros/<id>` `{active, password, name}` | admin empresa |
-| GET/POST | `/api/empresa/preestablecidas` · DELETE `/<id>` | admin empresa |
-| GET/POST | `/api/maestra/empresas` · PATCH `/api/maestra/empresas/<id>` `{active, password, name}` | maestra |
+| GET | `/api/tablero` | miembro o empresa |
+| POST | `/api/tareas` `{assigned_to, preset_id \| title, description, mentions:[ids], depends_on:[ids]}` | según jerarquía |
+| PATCH | `/api/tareas/<id>` `{status}` | persona asignada (409 si está bloqueada) |
+| DELETE | `/api/tareas/<id>` | quien la asignó o la empresa |
+| GET/PATCH | `/api/empresa/config` `{allow_peer_assign}` | empresa |
+| GET/POST | `/api/empresa/equipos` · DELETE `/<id>` | empresa |
+| GET/POST | `/api/empresa/miembros` · PATCH `/<id>` `{name, password, active, team_id, manager_id, can_assign_all}` | empresa |
+| GET/POST | `/api/empresa/preestablecidas` · DELETE `/<id>` | empresa |
+| GET/POST | `/api/maestra/empresas` · PATCH `/<id>` `{active, password, name}` | maestra |
 | GET/POST | `/api/maestra/preestablecidas` · DELETE `/<id>` | maestra |
