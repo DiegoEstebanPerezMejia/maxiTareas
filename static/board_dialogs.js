@@ -1,0 +1,298 @@
+// Diálogos del tablero: asignar tareas (una o varias), agregar un proceso preestablecido y editar.
+
+// "Seleccionar todas / Quitar todas" para cualquier lista de casillas.
+function selectAll(button, container, labels) {
+  const boxes = () => [...container.querySelectorAll('input[type="checkbox"]')].filter((b) => !b.disabled);
+  const refresh = () => {
+    const list = boxes();
+    const all = list.length > 0 && list.every((b) => b.checked);
+    button.textContent = all ? labels[1] : labels[0];
+    button.disabled = list.length === 0;
+  };
+  button.addEventListener("click", () => {
+    const list = boxes();
+    const all = list.every((b) => b.checked);
+    list.forEach((b) => (b.checked = !all));
+    container.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  container.addEventListener("change", refresh);
+  return refresh;
+}
+
+const checkedValues = (container) => [...container.querySelectorAll("input:checked")].map((i) => Number(i.value));
+
+function memberChip(m, name, checked) {
+  return el("label", { class: "chip", title: m.name },
+    el("input", { type: "checkbox", name, value: m.id, checked }),
+    m.name + (m.id === meId() ? " (tú)" : ""), m.team_name ? el("small", { text: m.team_name }) : null);
+}
+
+// Lista de tareas para "Depende de" con buscador; conserva las marcadas aunque no coincidan.
+function renderTaskPicker(list, search, keep) {
+  const q = search.value.trim().toLowerCase();
+  const items = state.tasks.slice().reverse()
+    .filter((t) => keep.includes(t.id) || !q || `#${t.id} ${t.title}`.toLowerCase().includes(q))
+    .map((t) => el("label", { class: "dep-option" },
+      el("input", { type: "checkbox", name: "depends_on", value: t.id, checked: keep.includes(t.id) }),
+      el("i", { class: `dot dot-${t.status}`, title: statusLabel(t.status) }),
+      el("span", { text: `#${t.id} ${t.title}` }),
+      el("span", { class: "muted", text: personName(t.assigned_to_id) })));
+  list.replaceChildren(...(items.length ? items : [el("p", { class: "muted small pad", text: "No hay tareas previas." })]));
+  list.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function mentionChips(list) {
+  list.replaceChildren(...state.members.filter((m) => m.id !== meId()).map((m) =>
+    el("label", { class: "chip", title: m.name }, el("input", { type: "checkbox", name: "mentions", value: m.id }), "@" + m.username)));
+  list.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+// ======================================================================= asignar tareas
+const taskDialog = document.getElementById("taskDialog");
+const taskForm = document.getElementById("taskForm");
+const assigneeList = document.getElementById("assigneeList");
+const presetList = document.getElementById("presetList");
+const presetSearch = document.getElementById("presetSearch");
+const mentionList = document.getElementById("mentionList");
+const depList = document.getElementById("depList");
+const depSearch = document.getElementById("depSearch");
+
+const refreshAssigneeAll = selectAll(document.getElementById("assigneeAll"), assigneeList, ["Seleccionar todos", "Quitar todos"]);
+const refreshPresetAll = selectAll(document.getElementById("presetAll"), presetList, ["Seleccionar todas", "Quitar todas"]);
+selectAll(document.getElementById("mentionAll"), mentionList, ["Seleccionar todos", "Quitar todos"]);
+selectAll(document.getElementById("depAll"), depList, ["Seleccionar todas", "Quitar todas"]);
+
+function openTaskDialog({ assignee, dependsOn } = {}) {
+  if (!state.assignable.length) { toast("No tienes permiso para asignar tareas.", true); return; }
+  taskForm.reset();
+  const options = state.assignable.map((id) => state.people[id]).filter(Boolean)
+    .sort((a, b) => (b.id === meId()) - (a.id === meId()) || a.name.localeCompare(b.name));
+  const preselect = state.assignable.includes(assignee) ? assignee
+    : (meId() && state.assignable.includes(meId()) ? meId() : null);
+  assigneeList.replaceChildren(...options.map((m) => memberChip(m, "assignees", m.id === preselect)));
+  refreshAssigneeAll();
+
+  // Atajos por equipo: marcan a todas las personas de ese equipo que puedes asignar.
+  const teamQuick = document.getElementById("teamQuick");
+  const teams = state.teams.filter((tm) => options.some((m) => m.team_id === tm.id));
+  teamQuick.replaceChildren(...teams.map((tm) => el("button", { type: "button", class: "team-btn", onclick: () => {
+    assigneeList.querySelectorAll("input").forEach((i) => { if (state.people[i.value]?.team_id === tm.id) i.checked = true; });
+    assigneeList.dispatchEvent(new Event("change", { bubbles: true }));
+  } }, "+ " + tm.name)));
+
+  document.getElementById("assignHint").textContent = isAdmin() ? "" :
+    `Según la jerarquía de tu empresa puedes asignar a ${options.length === 1 ? "ti mismo" : options.length + " personas"}.`;
+
+  presetSearch.value = "";
+  renderPresetList([]);
+  const hasPresets = state.presets.length > 0;
+  taskForm.querySelector('input[value="preset"]').disabled = !hasPresets;
+  taskForm.elements.mode.value = hasPresets ? "preset" : "free";
+  mentionChips(mentionList);
+  depSearch.value = "";
+  renderTaskPicker(depList, depSearch, dependsOn ? [dependsOn] : []);
+  syncTaskMode();
+  taskDialog.showModal();
+}
+
+function renderPresetList(keep) {
+  const q = presetSearch.value.trim().toLowerCase();
+  const items = state.presets
+    .filter((p) => keep.includes(p.id) || !q || p.title.toLowerCase().includes(q))
+    .map((p) => el("label", { class: "dep-option", title: p.description || p.title },
+      el("input", { type: "checkbox", name: "preset_ids", value: p.id, checked: keep.includes(p.id) }),
+      el("span", {}),
+      el("span", { text: p.title }),
+      el("span", { class: "muted", text: p.scope === "global" ? "global" : "" })));
+  presetList.replaceChildren(...(items.length ? items : [el("p", { class: "muted small pad", text: "Sin resultados." })]));
+  refreshPresetAll();
+  updateTaskSummary();
+}
+
+function syncTaskMode() {
+  const free = taskForm.elements.mode.value === "free";
+  document.getElementById("freeFields").hidden = !free;
+  document.getElementById("presetFields").hidden = free;
+  updateTaskSummary();
+}
+
+function taskCount() {
+  const people = checkedValues(assigneeList).length;
+  const items = taskForm.elements.mode.value === "free"
+    ? (taskForm.elements.title.value.trim() ? 1 : 0)
+    : checkedValues(presetList).length;
+  return { people, items, total: people * items };
+}
+
+function updateTaskSummary() {
+  const { people, items, total } = taskCount();
+  document.getElementById("taskSummary").textContent = !total ? ""
+    : total === 1 ? "Se creará 1 tarea."
+    : `Se crearán ${total} tareas (${items} × ${people} persona${people === 1 ? "" : "s"}).`;
+}
+
+taskForm.addEventListener("change", (e) => { if (e.target.name === "mode") syncTaskMode(); else updateTaskSummary(); });
+taskForm.addEventListener("input", (e) => { if (e.target.name === "title") updateTaskSummary(); });
+presetSearch.addEventListener("input", () => renderPresetList(checkedValues(presetList)));
+depSearch.addEventListener("input", () => renderTaskPicker(depList, depSearch, checkedValues(depList)));
+
+taskForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const { people, items } = taskCount();
+  if (!people) { toast("Elige al menos a una persona.", true); return; }
+  const free = taskForm.elements.mode.value === "free";
+  if (!items) { toast(free ? "Escribe el título de la tarea." : "Elige al menos una tarea preestablecida.", true); return; }
+  const body = {
+    assignees: checkedValues(assigneeList),
+    description: taskForm.elements.description.value,
+    mentions: checkedValues(mentionList),
+    depends_on: checkedValues(depList),
+  };
+  if (free) body.title = taskForm.elements.title.value; else body.preset_ids = checkedValues(presetList);
+  try {
+    const res = await api("/api/tareas", { method: "POST", body });
+    taskDialog.close();
+    toast(res.count === 1 ? "Tarea asignada" : `${res.count} tareas asignadas`);
+    await load();
+    if (view === "tiempo") timelineEl.scrollLeft = timelineEl.scrollWidth; // lo más reciente queda a la derecha
+  } catch (e) { toast(e.message, true); }
+});
+
+// ======================================================================= agregar proceso
+const processDialog = document.getElementById("processDialog");
+const processForm = document.getElementById("processForm");
+const tplSelect = document.getElementById("tplSelect");
+const stepRows = document.getElementById("stepRows");
+const bulkAssignee = document.getElementById("bulkAssignee");
+const procMentionList = document.getElementById("procMentionList");
+const procDepList = document.getElementById("procDepList");
+const procDepSearch = document.getElementById("procDepSearch");
+selectAll(document.getElementById("procMentionAll"), procMentionList, ["Seleccionar todos", "Quitar todos"]);
+selectAll(document.getElementById("procDepAll"), procDepList, ["Seleccionar todas", "Quitar todas"]);
+
+function assignableOptions() {
+  return state.assignable.map((id) => state.people[id]).filter(Boolean)
+    .sort((a, b) => (b.id === meId()) - (a.id === meId()) || a.name.localeCompare(b.name));
+}
+
+function openProcessDialog(templateId) {
+  if (!state.templates.length) { toast("Tu empresa aún no tiene procesos preestablecidos.", true); return; }
+  processForm.reset();
+  tplSelect.replaceChildren(...state.templates.map((t) =>
+    el("option", { value: t.id, text: `${t.name} (${t.steps.length} pasos, ${t.stages} etapa${t.stages === 1 ? "" : "s"})` })));
+  if (state.templates.some((t) => t.id === templateId)) tplSelect.value = templateId;
+  bulkAssignee.replaceChildren(el("option", { value: "", text: "— elegir —" }),
+    ...assignableOptions().map((m) => el("option", { value: m.id, text: m.name + (m.id === meId() ? " (tú)" : "") })));
+  mentionChips(procMentionList);
+  procDepSearch.value = "";
+  renderTaskPicker(procDepList, procDepSearch, []);
+  renderSteps();
+  processDialog.showModal();
+}
+
+function renderSteps() {
+  const tpl = state.templates.find((t) => String(t.id) === tplSelect.value);
+  if (!tpl) return;
+  document.getElementById("tplDesc").textContent = tpl.description || "";
+  document.getElementById("procName").value = tpl.name;
+  const options = assignableOptions();
+  let stage = 0;
+  stepRows.replaceChildren(...tpl.steps.map((s) => {
+    if (!s.parallel) stage += 1;
+    const preferred = options.some((m) => m.id === s.default_assignee_id) ? s.default_assignee_id
+      : (options.some((m) => m.id === meId()) ? meId() : options[0]?.id);
+    const unavailable = s.default_assignee_id && s.default_assignee_id !== preferred;
+    const select = el("select", { "data-step": s.id, "aria-label": `Responsable de ${s.title}` },
+      ...options.map((m) => el("option", { value: m.id, text: m.name + (m.id === meId() ? " (tú)" : ""), selected: m.id === preferred })));
+    return el("div", { class: "step-row" },
+      el("span", { class: "stage-badge", text: `Etapa ${stage}${s.parallel ? " ∥" : ""}`, title: s.parallel ? "En paralelo con el paso anterior" : "" }),
+      el("div", {}, el("strong", { text: s.title }),
+        s.description ? el("div", { class: "muted small", text: s.description }) : null,
+        unavailable ? el("div", { class: "warn", text: `Responsable sugerido: ${personName(s.default_assignee_id)} (no puedes asignarle)` }) : null),
+      select);
+  }));
+  updateProcSummary();
+}
+
+function updateProcSummary() {
+  const tpl = state.templates.find((t) => String(t.id) === tplSelect.value);
+  document.getElementById("procSummary").textContent = tpl
+    ? `Se crearán ${tpl.steps.length} tareas ligadas en ${tpl.stages} etapa${tpl.stages === 1 ? "" : "s"}.` : "";
+}
+
+tplSelect.addEventListener("change", renderSteps);
+bulkAssignee.addEventListener("change", () => {
+  if (!bulkAssignee.value) return;
+  stepRows.querySelectorAll("select").forEach((s) => (s.value = bulkAssignee.value));
+});
+procDepSearch.addEventListener("input", () => renderTaskPicker(procDepList, procDepSearch, checkedValues(procDepList)));
+
+processForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const assignees = {};
+  stepRows.querySelectorAll("select").forEach((s) => (assignees[s.dataset.step] = Number(s.value)));
+  try {
+    const res = await api("/api/procesos", { method: "POST", body: {
+      template_id: Number(tplSelect.value),
+      name: document.getElementById("procName").value,
+      assignees,
+      mentions: checkedValues(procMentionList),
+      depends_on: checkedValues(procDepList),
+    } });
+    processDialog.close();
+    toast(`Proceso agregado: ${res.created.length} tareas`);
+    await load();
+    focusProcess(`p${res.process.id}`);
+  } catch (e) { toast(e.message, true); }
+});
+
+// ======================================================================= editar tarea
+const editDialog = document.getElementById("editDialog");
+const editForm = document.getElementById("editForm");
+let editing = null;
+
+function openEditDialog(t) {
+  editing = t;
+  editForm.reset();
+  document.getElementById("editNum").textContent = `#${t.id}`;
+  editForm.elements.title.value = t.title;
+  editForm.elements.description.value = t.description;
+  const options = assignableOptions();
+  if (!options.some((m) => m.id === t.assigned_to_id)) {
+    options.unshift({ id: t.assigned_to_id, name: personName(t.assigned_to_id) + " (actual)" });
+  }
+  document.getElementById("editAssignee").replaceChildren(...options.map((m) =>
+    el("option", { value: m.id, text: m.name + (m.id === meId() ? " (tú)" : ""), selected: m.id === t.assigned_to_id })));
+  document.getElementById("editHint").textContent =
+    `Si cambias a la persona y la tarea estaba en “${statusLabel("en_proceso")}”, regresa a “${statusLabel("pendiente")}”.`;
+  editDialog.showModal();
+}
+
+editForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const body = { title: editForm.elements.title.value, description: editForm.elements.description.value };
+  const assignee = Number(editForm.elements.assigned_to.value);
+  if (assignee !== editing.assigned_to_id) body.assigned_to = assignee;
+  try {
+    await api(`/api/tareas/${editing.id}`, { method: "PATCH", body });
+    editDialog.close();
+    toast("Tarea actualizada");
+    await load();
+  } catch (e) { toast(e.message, true); }
+});
+
+// ======================================================================= inicio
+document.querySelectorAll("dialog [data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
+document.getElementById("newTaskBtn").addEventListener("click", () => openTaskDialog());
+document.getElementById("newProcessBtn").addEventListener("click", () => openProcessDialog());
+
+load().then(() => {
+  if (!state) return;
+  // /tablero?proceso=ID abre directamente el diálogo con esa plantilla (enlace desde Administración).
+  const tpl = Number(new URLSearchParams(location.search).get("proceso"));
+  if (tpl) {
+    history.replaceState(null, "", location.pathname + location.hash);
+    openProcessDialog(tpl);
+  }
+  if (view === "tiempo") timelineEl.scrollLeft = timelineEl.scrollWidth;
+});

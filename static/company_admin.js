@@ -12,7 +12,10 @@ async function loadAll() {
 
 // ---------------------------------------------------------------- reglas
 const allowPeers = document.getElementById("allowPeers");
-api("/api/empresa/config").then((c) => (allowPeers.checked = c.allow_peer_assign)).catch((e) => toast(e.message, true));
+api("/api/empresa/config").then((c) => {
+  allowPeers.checked = c.allow_peer_assign;
+  renderStatusEditor(c.statuses);
+}).catch((e) => toast(e.message, true));
 allowPeers.addEventListener("change", async () => {
   try {
     await api("/api/empresa/config", { method: "PATCH", body: { allow_peer_assign: allowPeers.checked } });
@@ -146,9 +149,11 @@ function renderOrg() {
 }
 
 // ---------------------------------------------------------------- preestablecidas
+let presetCache = [];
 async function loadPresets() {
   const list = document.getElementById("presetList");
   const presets = await api("/api/empresa/preestablecidas");
+  presetCache = presets;
   list.replaceChildren(...presets.map((p) => el("li", {},
     el("div", {}, el("strong", { text: p.title }), p.description ? el("span", { class: "muted", text: " — " + p.description }) : null),
     p.scope === "global"
@@ -171,5 +176,166 @@ document.getElementById("presetForm").addEventListener("submit", async (ev) => {
   } catch (e) { toast(e.message, true); }
 });
 
+// ---------------------------------------------------------------- estados (nombres y colores)
+const STATUS_ORDER = ["pendiente", "en_proceso", "completada"];
+const STATUS_HINT = { pendiente: "Recién asignada", en_proceso: "Ya se está trabajando", completada: "Terminada" };
+let statusDraft = null;
+
+function renderStatusEditor(statuses) {
+  statusDraft = JSON.parse(JSON.stringify(statuses));
+  applyStatusTheme(statusDraft);
+  document.getElementById("statusEditor").replaceChildren(...STATUS_ORDER.map((k) => {
+    const preview = el("span", { class: `badge badge-${k} status-preview`, text: statusDraft[k].label });
+    return el("div", { class: "status-row" },
+      el("div", {}, el("strong", { class: "small", text: STATUS_HINT[k] }), el("div", {}, el("code", { text: k }))),
+      el("input", { value: statusDraft[k].label, maxlength: 30, "aria-label": `Nombre del estado ${k}`,
+        oninput: (e) => { statusDraft[k].label = e.target.value; preview.textContent = e.target.value || "—"; } }),
+      el("input", { type: "color", value: statusDraft[k].color, "aria-label": `Color del estado ${k}`,
+        oninput: (e) => { statusDraft[k].color = e.target.value; applyStatusTheme(statusDraft); } }),
+      preview);
+  }));
+}
+
+document.getElementById("saveStatuses").addEventListener("click", async () => {
+  try {
+    const c = await api("/api/empresa/config", { method: "PATCH", body: { statuses: statusDraft } });
+    renderStatusEditor(c.statuses);
+    toast("Estados guardados");
+  } catch (e) { toast(e.message, true); }
+});
+
+document.getElementById("resetStatuses").addEventListener("click", async () => {
+  if (!confirm("¿Volver a los nombres y colores originales de los estados?")) return;
+  try {
+    const c = await api("/api/empresa/config", { method: "PATCH", body: { reset_statuses: true } });
+    renderStatusEditor(c.statuses);
+    toast("Estados restablecidos");
+  } catch (e) { toast(e.message, true); }
+});
+
+// ---------------------------------------------------------------- procesos preestablecidos
+let templates = [];
+let editorSteps = [];
+let editingTemplate = null;
+const tplDialog = document.getElementById("tplDialog");
+const tplForm = document.getElementById("tplForm");
+
+async function loadTemplates() {
+  templates = await api("/api/empresa/procesos");
+  renderTemplates();
+}
+
+// Agrupa pasos en etapas: un paso "en paralelo" comparte etapa con el anterior.
+function stageGroups(steps) {
+  const out = [];
+  steps.forEach((s, i) => { if (i === 0 || !s.parallel) out.push([]); out[out.length - 1].push(s); });
+  return out;
+}
+
+function flowPreview(steps) {
+  const nodes = [];
+  stageGroups(steps).forEach((group, i) => {
+    if (i) nodes.push(el("span", { class: "tpl-arrow", text: "→" }));
+    nodes.push(el("div", { class: "tpl-stage" }, el("small", { class: "muted", text: `Etapa ${i + 1}` }),
+      ...group.map((s) => el("span", { text: s.title || "(sin nombre)" }))));
+  });
+  return nodes;
+}
+
+function renderTemplates() {
+  const list = document.getElementById("templateList");
+  list.replaceChildren(...templates.map((t) => el("div", { class: "tpl" },
+    el("div", { class: "tpl-head" },
+      el("div", {},
+        el("strong", { text: t.name }),
+        t.description ? el("div", { class: "muted small", text: t.description }) : null,
+        el("div", { class: "muted small", text: `${t.steps.length} pasos · ${t.stages} etapa${t.stages === 1 ? "" : "s"}` })),
+      el("div", { class: "toolbar-group" },
+        el("a", { class: "btn btn-small btn-primary", href: `/tablero?proceso=${t.id}` }, "Agregar a la línea de tiempo"),
+        el("button", { class: "btn btn-small btn-ghost", onclick: () => openTemplateEditor(t) }, "Editar"),
+        el("button", { class: "btn btn-small btn-link", onclick: () => deleteTemplate(t) }, "Eliminar"))),
+    el("div", { class: "tpl-flow" }, ...flowPreview(t.steps)))));
+  if (!templates.length) list.append(el("p", { class: "muted", text: "Aún no hay procesos. Crea el primero con “+ Nuevo proceso”." }));
+}
+
+function openTemplateEditor(t) {
+  editingTemplate = t || null;
+  tplForm.reset();
+  document.getElementById("tplTitle").textContent = t ? `Editar proceso: ${t.name}` : "Nuevo proceso preestablecido";
+  tplForm.elements.name.value = t ? t.name : "";
+  tplForm.elements.description.value = t ? t.description : "";
+  editorSteps = t
+    ? t.steps.map((s) => ({ title: s.title, description: s.description, default_assignee_id: s.default_assignee_id, parallel: s.parallel }))
+    : [{ title: "", description: "", default_assignee_id: null, parallel: false }];
+  document.getElementById("presetTitles").replaceChildren(...presetCache.map((p) => el("option", { value: p.title })));
+  renderEditorSteps();
+  tplDialog.showModal();
+}
+
+function renderEditorSteps() {
+  if (editorSteps[0]) editorSteps[0].parallel = false;
+  let stage = 0;
+  document.getElementById("editorSteps").replaceChildren(...editorSteps.map((s, i) => {
+    if (i === 0 || !s.parallel) stage += 1;
+    return el("div", { class: "editor-step" },
+      el("span", { class: "stage-badge", text: `Etapa ${stage}` }),
+      el("div", { class: "inputs" },
+        el("input", { value: s.title, placeholder: `Paso ${i + 1}: nombre`, list: "presetTitles", maxlength: 200, required: true,
+          oninput: (e) => { s.title = e.target.value; renderPreview(); } }),
+        el("input", { value: s.description || "", placeholder: "Detalles (opcional)", maxlength: 2000,
+          oninput: (e) => { s.description = e.target.value; } }),
+        i > 0 ? el("label", { class: "par" },
+          el("input", { type: "checkbox", checked: s.parallel, onchange: (e) => { s.parallel = e.target.checked; renderEditorSteps(); } }),
+          "En paralelo con el paso anterior") : null),
+      el("select", { "aria-label": "Responsable sugerido", onchange: (e) => { s.default_assignee_id = Number(e.target.value) || null; } },
+        el("option", { value: "", text: "Responsable: quien lo agregue" }),
+        ...members.filter((m) => m.active).map((m) => el("option", { value: m.id, text: m.name, selected: m.id === s.default_assignee_id }))),
+      el("div", { class: "tools" },
+        el("button", { type: "button", class: "btn btn-xs btn-ghost", title: "Subir", disabled: i === 0, onclick: () => moveStep(i, -1) }, "↑"),
+        el("button", { type: "button", class: "btn btn-xs btn-ghost", title: "Bajar", disabled: i === editorSteps.length - 1, onclick: () => moveStep(i, 1) }, "↓"),
+        el("button", { type: "button", class: "btn btn-xs btn-link", title: "Quitar paso", disabled: editorSteps.length === 1,
+          onclick: () => { editorSteps.splice(i, 1); renderEditorSteps(); } }, "✕")));
+  }));
+  renderPreview();
+}
+
+function renderPreview() {
+  document.getElementById("tplPreview").replaceChildren(...flowPreview(editorSteps));
+}
+
+function moveStep(i, delta) {
+  const j = i + delta;
+  [editorSteps[i], editorSteps[j]] = [editorSteps[j], editorSteps[i]];
+  renderEditorSteps();
+}
+
+document.getElementById("addStep").addEventListener("click", () => {
+  editorSteps.push({ title: "", description: "", default_assignee_id: null, parallel: false });
+  renderEditorSteps();
+  const inputs = document.querySelectorAll("#editorSteps .inputs input[list]");
+  inputs[inputs.length - 1]?.focus();
+});
+document.getElementById("newTemplate").addEventListener("click", () => openTemplateEditor(null));
+document.querySelectorAll("dialog [data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
+
+tplForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const body = { name: tplForm.elements.name.value, description: tplForm.elements.description.value, steps: editorSteps };
+  try {
+    if (editingTemplate) await api(`/api/empresa/procesos/${editingTemplate.id}`, { method: "PUT", body });
+    else await api("/api/empresa/procesos", { method: "POST", body });
+    tplDialog.close();
+    toast("Proceso guardado");
+    await loadTemplates();
+  } catch (e) { toast(e.message, true); }
+});
+
+async function deleteTemplate(t) {
+  if (!confirm(`¿Eliminar el proceso preestablecido "${t.name}"? Los procesos que ya están en la línea de tiempo no se borran.`)) return;
+  try { await api(`/api/empresa/procesos/${t.id}`, { method: "DELETE" }); await loadTemplates(); }
+  catch (e) { toast(e.message, true); }
+}
+
 loadAll().catch((e) => toast(e.message, true));
 loadPresets().catch((e) => toast(e.message, true));
+loadTemplates().catch((e) => toast(e.message, true));

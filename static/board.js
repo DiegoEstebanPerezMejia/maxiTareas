@@ -1,26 +1,37 @@
-// Tablero en línea de tiempo: miembros en vertical, tareas en cascada en el orden en que se
-// asignaron (cada columna es un momento) y flechas que ligan una tarea con las que dependen de ella.
-const STATUS_LABEL = { pendiente: "Pendiente", en_proceso: "En proceso", completada: "Completada" };
+// Núcleo del tablero: estado compartido, cambio de vista y la vista "Línea de tiempo".
+// Miembros en vertical; las tareas avanzan a la derecha en el orden en que se asignaron
+// (lo que se asignó en un mismo momento comparte columna) y las flechas ligan dependencias.
+const STATUS_KEYS = ["pendiente", "en_proceso", "completada"];
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 let state = null;
+let view = location.hash === "#procesos" ? "procesos" : "tiempo";
+
 const timelineEl = document.getElementById("timeline");
+const processEl = document.getElementById("processView");
 const showDone = document.getElementById("showDone");
 const teamFilter = document.getElementById("teamFilter");
-const dialog = document.getElementById("taskDialog");
-const form = document.getElementById("taskForm");
-const assigneeSel = document.getElementById("assignee");
-const presetSel = document.getElementById("presetSelect");
+const pdfBtn = document.getElementById("pdfBtn");
 
 const byId = (list) => Object.fromEntries(list.map((x) => [x.id, x]));
 const isAdmin = () => state.viewer.type === "admin";
 const meId = () => state.viewer.id;
+const statusLabel = (key) => state.statuses[key].label;
+const personName = (id) => state.people[id]?.name || "—";
+const canEdit = (t) => !t.context && (isAdmin() || t.created_by_id === meId());
+const anyDialogOpen = () => !!document.querySelector("dialog[open]");
 
 async function load() {
   try {
-    const firstLoad = !state;
+    const first = !state;
     state = await api("/api/tablero");
-    if (firstLoad) fillTeamFilter();
+    state.people = byId([...state.rows, ...state.members]);
+    state.taskById = byId(state.tasks);
+    state.processById = byId(state.processes);
+    applyStatusTheme(state.statuses);
+    if (first) fillTeamFilter();
+    renderLegend();
+    document.getElementById("newProcessBtn").hidden = !state.templates.length || !state.assignable.length;
     render();
   } catch (e) { toast(e.message, true); }
 }
@@ -30,18 +41,77 @@ function fillTeamFilter() {
     ...state.teams.map((t) => el("option", { value: t.id, text: t.name })));
 }
 
-// ------------------------------------------------------------------ render
+function renderLegend() {
+  const legend = document.getElementById("legend");
+  legend.replaceChildren(
+    ...STATUS_KEYS.map((k) => el("span", {}, el("i", { class: `dot dot-${k}` }), statusLabel(k))),
+    el("span", { text: "🔒 Bloqueada por una tarea previa" }),
+    el("span", {}, el("i", { class: "line-key" }), el("i", { class: "line-key line-done" }), "Dependencia"),
+    el("span", { class: "muted", text: legend.dataset.scope === "admin"
+      ? "Ves todas las tareas de la empresa."
+      : "Solo ves las tareas y procesos donde participas o te mencionan." }));
+  document.getElementById("showDoneLabel").textContent = `Mostrar “${statusLabel("completada")}”`;
+}
+
+// ------------------------------------------------------------------ vistas
+function setView(next) {
+  view = next;
+  history.replaceState(null, "", location.pathname + location.search + (next === "procesos" ? "#procesos" : ""));
+  render();
+}
+
 function render() {
-  const tasksById = byId(state.tasks);
+  document.querySelectorAll(".seg-btn").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+  timelineEl.hidden = view !== "tiempo";
+  processEl.hidden = view !== "procesos";
+  updatePdfLink();
+  if (view === "procesos") renderProcesses(); else renderTimeline();
+}
+
+function updatePdfLink() {
+  const params = new URLSearchParams({ completadas: showDone.checked ? "1" : "0" });
+  if (teamFilter.value) params.set("equipo", teamFilter.value);
+  try { params.set("tz", Intl.DateTimeFormat().resolvedOptions().timeZone); } catch (_) { /* opcional */ }
+  pdfBtn.href = `/exportar.pdf?${params}`;
+}
+
+// Filtros comunes a ambas vistas.
+function rowsInScope() {
   const team = teamFilter.value;
-  let rows = state.rows.filter((m) => !team || String(m.team_id) === team);
+  return state.rows.filter((m) => !team || String(m.team_id) === team);
+}
+
+// ------------------------------------------------------------------ línea de tiempo
+function packColumns(tasks) {
+  // Una columna por "momento de asignación". Tareas creadas juntas (misma persona, <5 s)
+  // comparten columna si van a filas distintas y ninguna depende de otra de esa columna.
+  const colOf = {};
+  const cols = [];
+  for (const t of tasks) {
+    const minCol = Math.max(0, ...t.depends_on.filter((d) => d in colOf).map((d) => colOf[d] + 1));
+    const last = cols[cols.length - 1];
+    const time = Date.parse(t.created_at);
+    if (last && cols.length - 1 >= minCol && last.creator === t.created_by_id
+        && time - last.time < 5000 && !last.rows.has(t.assigned_to_id)) {
+      last.rows.add(t.assigned_to_id);
+    } else {
+      cols.push({ creator: t.created_by_id, time, rows: new Set([t.assigned_to_id]) });
+    }
+    colOf[t.id] = cols.length - 1;
+  }
+  return { cols, colOf };
+}
+
+function renderTimeline() {
+  let rows = rowsInScope();
   const rowIds = new Set(rows.map((m) => m.id));
   const tasks = state.tasks.filter((t) =>
     rowIds.has(t.assigned_to_id) && (showDone.checked || t.status !== "completada"));
+  const { cols, colOf } = packColumns(tasks);
 
-  // Orden de filas: yo primero; luego según la primera tarea asignada (efecto cascada).
+  // Orden de filas: yo primero; luego según su primera tarea (efecto cascada).
   const first = {};
-  tasks.forEach((t, i) => { if (!(t.assigned_to_id in first)) first[t.assigned_to_id] = i; });
+  tasks.forEach((t) => { if (!(t.assigned_to_id in first)) first[t.assigned_to_id] = colOf[t.id]; });
   rows = rows.slice().sort((a, b) =>
     (b.id === meId()) - (a.id === meId()) ||
     (first[a.id] ?? 1e9) - (first[b.id] ?? 1e9) ||
@@ -55,86 +125,81 @@ function render() {
   }
 
   const grid = el("div", { class: "tl-grid" });
-  grid.style.gridTemplateColumns = `var(--rowhead) repeat(${Math.max(tasks.length, 1)}, var(--col))`;
-
-  // Encabezado de tiempo
+  grid.style.gridTemplateColumns = `var(--rowhead) repeat(${Math.max(cols.length, 1)}, var(--col))`;
   grid.append(el("div", { class: "tl-corner" }, el("span", { text: "Miembro" }), el("span", { class: "muted", text: "Asignación →" })));
+
   let lastDay = null;
-  tasks.forEach((t, i) => {
-    const d = new Date(t.created_at);
+  cols.forEach((c, i) => {
+    const d = new Date(c.time);
     const raw = d.toLocaleDateString("es-MX", { weekday: "short", day: "numeric", month: "short" });
     const day = raw.charAt(0).toUpperCase() + raw.slice(1);
     const newDay = day !== lastDay;
     lastDay = day;
     const cell = el("div", { class: "tl-time" + (newDay ? " tl-newday" : "") },
-      newDay ? el("strong", { text: day }) : el("span", { class: "muted", text: " " }),
+      newDay ? el("strong", { text: day }) : el("span", { class: "muted", text: "\u00a0" }),
       el("span", { text: d.toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" }) }));
     cell.style.gridColumn = i + 2;
     grid.append(cell);
   });
-  if (!tasks.length) grid.append(el("div", { class: "tl-time muted", text: "Sin tareas" }));
+  if (!cols.length) grid.append(el("div", { class: "tl-time muted", text: "Sin tareas" }));
 
-  // Filas de miembros
   rows.forEach((m, r) => {
     const bg = el("div", { class: "tl-rowbg" + (m.id === meId() ? " tl-me" : "") });
     bg.style.gridRow = r + 2;
     grid.append(bg);
-    const all = state.tasks.filter((t) => t.assigned_to_id === m.id && !t.context);
-    const pending = all.filter((t) => t.status !== "completada").length;
     const head = el("div", { class: "tl-member" },
       el("div", { class: "avatar", text: initials(m.name) }),
       el("div", { class: "member-info" },
-        el("div", { class: "member-name", text: m.name + (m.id === meId() ? " (tú)" : "") }),
+        el("div", { class: "member-name", title: m.name, text: m.name + (m.id === meId() ? " (tú)" : "") }),
         m.team_name ? el("div", { class: "member-team", text: m.team_name }) : null,
-        // En la vista de un miembro, los conteos de otros serían parciales: solo se muestran los propios.
-        (isAdmin() || m.id === meId()) && el("div", { class: "member-stats" },
-          el("span", { class: "stat stat-red", text: `${pending} pendientes` }),
-          el("span", { class: "stat stat-green", text: `${all.length - pending} completadas` }))),
+        // En la vista de un miembro los conteos de otros serían parciales: solo se muestran los propios.
+        (isAdmin() || m.id === meId()) ? statusCounts(state.tasks.filter((t) => t.assigned_to_id === m.id && !t.context)) : null),
       state.assignable.includes(m.id)
-        ? el("button", { class: "btn btn-small", title: `Asignar tarea a ${m.name}`, onclick: () => openDialog({ assignee: m.id }) }, "+")
+        ? el("button", { class: "btn btn-small", title: `Asignar tarea a ${m.name}`, onclick: () => openTaskDialog({ assignee: m.id }) }, "+")
         : null);
     head.style.gridRow = r + 2;
     grid.append(head);
   });
 
-  // Tarjetas
-  tasks.forEach((t, i) => {
-    const card = taskCard(t, tasksById);
-    card.style.gridColumn = i + 2;
+  for (const t of tasks) {
+    const card = taskCard(t);
+    card.style.gridColumn = colOf[t.id] + 2;
     card.style.gridRow = rowIndex[t.assigned_to_id] + 2;
     grid.append(card);
-  });
+  }
 
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.classList.add("tl-links");
   grid.append(svg);
   timelineEl.append(grid);
-  requestAnimationFrame(() => drawLinks(grid, svg, tasks));
+  requestAnimationFrame(() => drawLinks(grid, svg, tasks, ".task"));
 }
 
-function initials(name) {
-  return name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+function statusCounts(tasks) {
+  return el("div", { class: "counts" }, ...STATUS_KEYS.map((k) =>
+    el("span", { title: statusLabel(k) }, el("i", { class: `dot dot-${k}` }), String(tasks.filter((t) => t.status === k).length))));
 }
 
-function taskCard(t, tasksById) {
+function taskCard(t) {
   const mine = t.assigned_to_id === meId();
-  const waiting = t.depends_on.map((id) => tasksById[id]).filter(Boolean);
+  const waiting = t.depends_on.map((id) => state.taskById[id]).filter(Boolean);
+  const proc = t.process_id ? state.processById[t.process_id] : null;
   const card = el("article", {
     class: `task task-${t.status}` + (t.context ? " task-context" : "") + (t.blocked ? " task-blocked" : ""),
     "data-id": t.id,
-    onmouseenter: () => highlight(t.id, true),
-    onmouseleave: () => highlight(t.id, false),
+    onmouseenter: () => highlight(timelineEl, t.id, true),
+    onmouseleave: () => highlight(timelineEl, t.id, false),
   },
     el("div", { class: "task-head" },
       el("span", { class: "task-num", text: `#${t.id}` }),
-      el("span", { class: `badge badge-${t.status}`, text: STATUS_LABEL[t.status] }),
+      el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
       t.blocked ? el("span", { class: "badge badge-blocked", title: "Espera a que se completen las tareas previas", text: "🔒 Bloqueada" }) : null,
-      t.context ? el("span", { class: "tag", text: "Contexto" }) : null,
-      t.from_preset && !t.context ? el("span", { class: "tag", text: "Preestablecida" }) : null),
+      t.context ? el("span", { class: "tag", text: "Contexto" }) : null),
+    proc ? el("button", { class: "proc-chip", title: "Ver el proceso completo", onclick: () => focusProcess(`p${proc.id}`) }, "Proceso: " + proc.name) : null,
     el("h3", { class: "task-title", text: t.title }),
     t.description ? el("p", { class: "task-desc", text: t.description }) : null,
     waiting.length ? el("div", { class: "task-deps" }, el("span", { class: "muted", text: "Espera a:" }),
-      ...waiting.map((d) => el("span", { class: `dep-chip dep-${d.status}`, title: d.title, text: `#${d.id} ${d.title}` }))) : null,
+      ...waiting.map((d) => el("span", { class: `dep-chip dep-${d.status}`, title: `${d.title} — ${statusLabel(d.status)}`, text: `#${d.id} ${d.title}` }))) : null,
     t.mentions.length ? el("div", { class: "task-mentions" },
       ...t.mentions.map((m) => el("span", { class: "mention" + (m.id === meId() ? " mention-me" : ""), title: m.name, text: "@" + m.username }))) : null,
     el("div", { class: "task-meta", text: `Asignó ${t.created_by_name} · ${fmtDateTime(t.created_at)}` }),
@@ -142,32 +207,41 @@ function taskCard(t, tasksById) {
   if (t.context) return card;
 
   const actions = el("div", { class: "task-actions" });
-  if (mine) {
-    const lock = t.blocked ? { disabled: true, title: "Bloqueada hasta que se completen las tareas previas" } : {};
-    if (t.status !== "en_proceso")
-      actions.append(el("button", { class: "btn btn-small btn-amber", onclick: () => setStatus(t, "en_proceso"), ...lock }, "En proceso"));
-    if (t.status !== "completada")
-      actions.append(el("button", { class: "btn btn-small btn-green", onclick: () => setStatus(t, "completada"), ...lock }, "Completada"));
-    if (t.status !== "pendiente")
-      actions.append(el("button", { class: "btn btn-small btn-ghost", onclick: () => setStatus(t, "pendiente") }, "Reabrir"));
-  }
+  if (mine) actions.append(...statusButtons(t, "btn-small"));
   if (state.assignable.length)
     actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Crear una tarea que dependa de esta",
-      onclick: () => openDialog({ dependsOn: t.id }) }, "→ Siguiente paso"));
-  if (isAdmin() || t.created_by_id === meId())
+      onclick: () => openTaskDialog({ dependsOn: t.id }) }, "→ Siguiente paso"));
+  if (canEdit(t)) {
+    actions.append(el("button", { class: "btn btn-small btn-ghost", onclick: () => openEditDialog(t) }, "Editar"));
     actions.append(el("button", { class: "btn btn-small btn-link", onclick: () => removeTask(t) }, "Eliminar"));
+  }
   if (actions.childNodes.length) card.append(actions);
   return card;
 }
 
+// Botones de estado para la persona asignada (usa los nombres definidos por la empresa).
+function statusButtons(t, size, compact = false) {
+  const lock = t.blocked ? { disabled: true, title: "Bloqueada hasta que se completen las tareas previas" } : {};
+  const out = [];
+  const make = (key, text, extra = {}) => el("button", {
+    class: `btn ${size} ${key === "pendiente" ? "btn-ghost" : "btn-st-" + key}`,
+    title: compact ? `Marcar como “${statusLabel(key)}”` : null, ...extra,
+    onclick: () => setStatus(t, key) }, text);
+  if (t.status !== "en_proceso") out.push(make("en_proceso", compact ? "▶" : statusLabel("en_proceso"), lock));
+  if (t.status !== "completada") out.push(make("completada", compact ? "✓" : statusLabel("completada"), lock));
+  if (t.status !== "pendiente") out.push(make("pendiente", compact ? "↺" : "Reabrir", { title: `Volver a “${statusLabel("pendiente")}”` }));
+  return out;
+}
+
 // Flechas de dependencia: de la tarea previa (izquierda) a la que depende de ella (derecha).
-function drawLinks(grid, svg, tasks) {
-  svg.setAttribute("width", grid.scrollWidth);
-  svg.setAttribute("height", grid.scrollHeight);
+function drawLinks(container, svg, tasks, cardSelector) {
+  svg.setAttribute("width", container.scrollWidth);
+  svg.setAttribute("height", container.scrollHeight);
   const defs = document.createElementNS(SVG_NS, "defs");
   for (const kind of ["done", "pending"]) {
     const marker = document.createElementNS(SVG_NS, "marker");
-    marker.setAttribute("id", `arrow-${kind}`);
+    const uid = `${kind}-${Math.random().toString(36).slice(2, 8)}`;
+    marker.setAttribute("id", `arrow-${uid}`);
     marker.setAttribute("viewBox", "0 0 10 10");
     marker.setAttribute("refX", "9"); marker.setAttribute("refY", "5");
     marker.setAttribute("markerWidth", "7"); marker.setAttribute("markerHeight", "7");
@@ -177,24 +251,31 @@ function drawLinks(grid, svg, tasks) {
     p.setAttribute("class", `arrow-${kind}`);
     marker.append(p);
     defs.append(marker);
+    svg.dataset[kind] = uid;
   }
   svg.append(defs);
 
   const cards = {};
-  grid.querySelectorAll(".task").forEach((c) => (cards[c.dataset.id] = c));
-  const statusOf = byId(tasks);
+  container.querySelectorAll(cardSelector).forEach((c) => (cards[c.dataset.id] = c));
+  const base = container.getBoundingClientRect();
+  const box = (c) => {
+    const r = c.getBoundingClientRect();
+    return { left: r.left - base.left + container.scrollLeft, top: r.top - base.top + container.scrollTop, w: r.width, h: r.height };
+  };
   for (const t of tasks) {
     for (const depId of t.depends_on) {
       const from = cards[depId], to = cards[t.id];
       if (!from || !to) continue;
-      const x1 = from.offsetLeft + from.offsetWidth, y1 = from.offsetTop + Math.min(40, from.offsetHeight / 2);
-      const x2 = to.offsetLeft, y2 = to.offsetTop + Math.min(40, to.offsetHeight / 2);
-      const dx = Math.max(30, (x2 - x1) / 2);
-      const kind = statusOf[depId].status === "completada" ? "done" : "pending";
+      const a = box(from), b = box(to);
+      const x1 = a.left + a.w, y1 = a.top + Math.min(40, a.h / 2);
+      const x2 = b.left, y2 = b.top + Math.min(40, b.h / 2);
+      const dx = Math.max(24, (x2 - x1) / 2);
+      const dep = state.taskById[depId];
+      const kind = dep && dep.status === "completada" ? "done" : "pending";
       const path = document.createElementNS(SVG_NS, "path");
       path.setAttribute("d", `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2 - 2},${y2}`);
       path.setAttribute("class", `link link-${kind}`);
-      path.setAttribute("marker-end", `url(#arrow-${kind})`);
+      path.setAttribute("marker-end", `url(#arrow-${svg.dataset[kind]})`);
       path.dataset.from = depId;
       path.dataset.to = t.id;
       svg.append(path);
@@ -203,8 +284,8 @@ function drawLinks(grid, svg, tasks) {
 }
 
 // Al pasar el mouse por una tarea se resalta su proceso (antes y después).
-function highlight(id, on) {
-  const grid = timelineEl.querySelector(".tl-grid");
+function highlight(scope, id, on) {
+  const grid = scope.querySelector(".tl-grid");
   if (!grid) return;
   grid.classList.toggle("tl-focus", on);
   const related = new Set([String(id)]);
@@ -221,6 +302,18 @@ function fmtDateTime(iso) {
   return new Date(iso).toLocaleString("es-MX", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
+// Ir a una tarea en la línea de tiempo y resaltarla.
+function focusTask(id) {
+  if (view !== "tiempo") setView("tiempo");
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const card = timelineEl.querySelector(`.task[data-id="${id}"]`);
+    if (!card) { toast("Esa tarea está oculta por los filtros actuales."); return; }
+    card.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+    card.classList.remove("task-flash"); void card.offsetWidth; card.classList.add("task-flash");
+  }));
+}
+
+// ------------------------------------------------------------------ acciones
 async function setStatus(t, status) {
   try {
     await api(`/api/tareas/${t.id}`, { method: "PATCH", body: { status } });
@@ -238,87 +331,11 @@ async function removeTask(t) {
   } catch (e) { toast(e.message, true); }
 }
 
-// ------------------------------------------------------------------ diálogo
-function openDialog({ assignee, dependsOn } = {}) {
-  if (!state.assignable.length) { toast("No tienes permiso para asignar tareas.", true); return; }
-  form.reset();
-  const members = byId(state.members);
-  const options = state.assignable.map((id) => members[id]).filter(Boolean);
-  assigneeSel.replaceChildren(...options.map((m) => el("option", {
-    value: m.id, text: m.name + (m.id === meId() ? " (tú)" : "") + (m.team_name ? ` · ${m.team_name}` : "") })));
-  assigneeSel.value = state.assignable.includes(assignee) ? assignee : (meId() && state.assignable.includes(meId()) ? meId() : options[0].id);
-  document.getElementById("assignHint").textContent = isAdmin() ? "" :
-    `Según la jerarquía de tu empresa puedes asignar a ${options.length === 1 ? "ti mismo" : options.length + " personas"}.`;
-
-  presetSel.replaceChildren(el("option", { value: "", text: "— Elige una tarea —" }),
-    ...state.presets.map((p) => el("option", { value: p.id, text: p.title })));
-  const hasPresets = state.presets.length > 0;
-  form.querySelector('input[value="preset"]').disabled = !hasPresets;
-  form.elements.mode.value = hasPresets ? "preset" : "free";
-
-  document.getElementById("mentionList").replaceChildren(...state.members
-    .filter((m) => m.id !== meId())
-    .map((m) => el("label", { class: "chip" }, el("input", { type: "checkbox", name: "mentions", value: m.id }), "@" + m.username)));
-
-  renderDepList(dependsOn ? [dependsOn] : []);
-  document.getElementById("depSearch").value = "";
-  syncMode();
-  dialog.showModal();
-}
-
-function renderDepList(checked = null) {
-  const list = document.getElementById("depList");
-  const keep = checked ?? [...list.querySelectorAll("input:checked")].map((i) => Number(i.value));
-  const q = document.getElementById("depSearch").value.trim().toLowerCase();
-  const members = byId(state.members);
-  const items = state.tasks.slice().reverse()
-    .filter((t) => keep.includes(t.id) || !q || `#${t.id} ${t.title}`.toLowerCase().includes(q))
-    .map((t) => el("label", { class: "dep-option" },
-      el("input", { type: "checkbox", name: "depends_on", value: t.id, checked: keep.includes(t.id) }),
-      el("i", { class: `dot dot-${t.status}` }),
-      el("span", { text: `#${t.id} ${t.title}` }),
-      el("span", { class: "muted", text: members[t.assigned_to_id]?.name || "" })));
-  list.replaceChildren(...(items.length ? items : [el("p", { class: "muted small", text: "No hay tareas previas." })]));
-}
-
-function syncMode() {
-  const free = form.elements.mode.value === "free";
-  document.getElementById("freeFields").hidden = !free;
-  document.getElementById("presetFields").hidden = free;
-  form.elements.title.required = free;
-  presetSel.required = !free;
-  const p = state.presets.find((x) => String(x.id) === presetSel.value);
-  document.getElementById("presetHint").textContent = p && p.description ? p.description : "";
-}
-
-form.addEventListener("change", (e) => { if (e.target.name === "mode" || e.target === presetSel) syncMode(); });
-document.getElementById("depSearch").addEventListener("input", () => renderDepList());
-document.getElementById("cancelTask").addEventListener("click", () => dialog.close());
-document.getElementById("newTaskBtn").addEventListener("click", () => openDialog());
+// ------------------------------------------------------------------ eventos
+document.querySelectorAll(".seg-btn").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
 showDone.addEventListener("change", render);
 teamFilter.addEventListener("change", render);
-let resizeT;
-window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(render, 150); });
-
-form.addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const fd = new FormData(form);
-  const body = {
-    assigned_to: fd.get("assigned_to"),
-    description: fd.get("description"),
-    mentions: fd.getAll("mentions"),
-    depends_on: fd.getAll("depends_on"),
-  };
-  if (fd.get("mode") === "free") body.title = fd.get("title"); else body.preset_id = fd.get("preset_id");
-  try {
-    await api("/api/tareas", { method: "POST", body });
-    dialog.close();
-    toast("Tarea asignada");
-    await load();
-    timelineEl.scrollLeft = timelineEl.scrollWidth; // la más reciente queda a la derecha
-  } catch (e) { toast(e.message, true); }
-});
-
-load().then(() => { timelineEl.scrollLeft = timelineEl.scrollWidth; });
-// Refresco periódico para ver tareas nuevas de otros miembros.
-setInterval(() => { if (!dialog.open && !document.hidden) load(); }, 20000);
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(render, 150); });
+// Refresco periódico para ver lo que asignan otros (sin interrumpir un diálogo abierto).
+setInterval(() => { if (state && !anyDialogOpen() && !document.hidden) load(); }, 20000);
