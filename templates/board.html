@@ -5,9 +5,6 @@
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ company.name }}</div>
   <div class="topbar-right">
-    <select id="teamFilter" class="compact" {% if not is_admin %}hidden{% endif %} aria-label="Filtrar por equipo"></select>
-    <label class="toggle"><input type="checkbox" id="showDone" checked> Mostrar completadas</label>
-    <button class="btn btn-primary" id="newTaskBtn">+ Asignar tarea</button>
     {% if is_admin %}<a class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
     <span class="who">{{ me.name if me else 'Cuenta de empresa' }}</span>
     <a class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
@@ -15,48 +12,131 @@
 </header>
 {% endblock %}
 {% block content %}
-<div class="legend">
-  <span><i class="dot dot-pendiente"></i> Pendiente</span>
-  <span><i class="dot dot-en_proceso"></i> En proceso</span>
-  <span><i class="dot dot-completada"></i> Completada</span>
-  <span>🔒 Bloqueada por una tarea previa</span>
-  <span><i class="line-key line-pending"></i><i class="line-key line-done"></i> Dependencia</span>
-  <span class="muted">{% if is_admin %}Ves todas las tareas de la empresa.{% else %}Solo ves las tareas donde participas o te mencionan.{% endif %}</span>
+<div class="toolbar">
+  <div class="toolbar-group">
+    <div class="view-switch" role="group" aria-label="Vista">
+      <button type="button" class="seg-btn" data-view="tiempo" aria-pressed="true">Línea de tiempo</button>
+      <button type="button" class="seg-btn" data-view="procesos" aria-pressed="false">Procesos (lineal)</button>
+    </div>
+    <select id="teamFilter" class="compact" {% if not is_admin %}hidden{% endif %} aria-label="Filtrar por equipo"></select>
+    <label class="toggle"><input type="checkbox" id="showDone" checked> <span id="showDoneLabel">Mostrar completadas</span></label>
+  </div>
+  <div class="toolbar-group">
+    <a class="btn btn-ghost" id="pdfBtn" href="{{ url_for('export_pdf') }}">Descargar PDF</a>
+    <button type="button" class="btn btn-ghost" id="newProcessBtn" hidden>+ Agregar proceso</button>
+    <button type="button" class="btn btn-primary" id="newTaskBtn">+ Asignar tarea</button>
+  </div>
 </div>
+<div class="legend" id="legend" data-scope="{{ 'admin' if is_admin else 'member' }}"></div>
 <div id="timeline" class="timeline" aria-live="polite"><p class="muted pad">Cargando…</p></div>
+<div id="processView" class="process-view" hidden></div>
 
+<!-- Asignar tareas (una o varias) -->
 <dialog id="taskDialog" class="dialog">
   <form id="taskForm" method="dialog" class="form">
     <h2>Asignar tarea</h2>
-    <label>Asignar a<select name="assigned_to" id="assignee" required></select></label>
-    <p class="muted small" id="assignHint"></p>
+    <div class="field">
+      <div class="field-head">
+        <span class="field-label">Asignar a</span>
+        <div class="field-tools"><span id="teamQuick" class="field-tools"></span><button type="button" class="link-btn" id="assigneeAll"></button></div>
+      </div>
+      <div id="assigneeList" class="chip-picker"></div>
+      <p class="muted small" id="assignHint"></p>
+    </div>
     <fieldset class="segmented">
       <legend>Tipo de tarea</legend>
-      <label><input type="radio" name="mode" value="preset" checked> Preestablecida</label>
+      <label><input type="radio" name="mode" value="preset" checked> Preestablecidas</label>
       <label><input type="radio" name="mode" value="free"> Texto libre</label>
     </fieldset>
-    <div id="presetFields">
-      <label>Tarea<select name="preset_id" id="presetSelect"></select></label>
-      <p class="muted small" id="presetHint"></p>
+    <div id="presetFields" class="field">
+      <div class="field-head">
+        <span class="field-label">Tareas preestablecidas</span>
+        <button type="button" class="link-btn" id="presetAll"></button>
+      </div>
+      <input type="search" id="presetSearch" class="compact" placeholder="Buscar tarea preestablecida…">
+      <div id="presetList" class="dep-picker"></div>
     </div>
     <div id="freeFields" hidden>
       <label>Título<input name="title" maxlength="200"></label>
     </div>
-    <label>Detalles (opcional)<textarea name="description" rows="3" maxlength="2000" placeholder="Puedes mencionar con @usuario"></textarea></label>
+    <label>Detalles (opcional)<textarea name="description" rows="2" maxlength="2000" placeholder="Puedes mencionar con @usuario"></textarea></label>
     <div class="field">
-      <span class="field-label">Mencionar / involucrar</span>
+      <div class="field-head">
+        <span class="field-label">Mencionar / involucrar</span>
+        <button type="button" class="link-btn" id="mentionAll"></button>
+      </div>
       <div id="mentionList" class="chip-picker"></div>
     </div>
     <div class="field">
-      <span class="field-label">Depende de (no se podrá iniciar hasta que estas se completen)</span>
-      <input type="search" id="depSearch" placeholder="Buscar tarea…" class="compact">
+      <div class="field-head">
+        <span class="field-label">Depende de <span class="muted small">(no se podrá iniciar hasta que estas se completen)</span></span>
+        <button type="button" class="link-btn" id="depAll"></button>
+      </div>
+      <input type="search" id="depSearch" class="compact" placeholder="Buscar tarea…">
       <div id="depList" class="dep-picker"></div>
     </div>
     <div class="dialog-actions">
-      <button type="button" class="btn btn-ghost" id="cancelTask">Cancelar</button>
+      <p class="summary" id="taskSummary"></p>
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
       <button type="submit" class="btn btn-primary">Asignar</button>
     </div>
   </form>
 </dialog>
+
+<!-- Agregar un proceso preestablecido -->
+<dialog id="processDialog" class="dialog dialog-wide">
+  <form id="processForm" method="dialog" class="form">
+    <h2>Agregar proceso a la línea de tiempo</h2>
+    <label>Proceso preestablecido<select name="template_id" id="tplSelect" required></select></label>
+    <p class="muted small" id="tplDesc"></p>
+    <label>Nombre con el que aparecerá<input name="name" id="procName" maxlength="150" placeholder="p. ej. Alta de cliente — Grupo Norte"></label>
+    <div class="field">
+      <div class="field-head">
+        <span class="field-label">Pasos y responsables</span>
+        <div class="field-tools">Asignar todos los pasos a <select id="bulkAssignee" class="compact"></select></div>
+      </div>
+      <div id="stepRows" class="step-rows"></div>
+    </div>
+    <div class="field">
+      <div class="field-head">
+        <span class="field-label">Mencionar / involucrar</span>
+        <button type="button" class="link-btn" id="procMentionAll"></button>
+      </div>
+      <div id="procMentionList" class="chip-picker"></div>
+    </div>
+    <div class="field">
+      <div class="field-head">
+        <span class="field-label">La primera etapa depende de <span class="muted small">(opcional)</span></span>
+        <button type="button" class="link-btn" id="procDepAll"></button>
+      </div>
+      <input type="search" id="procDepSearch" class="compact" placeholder="Buscar tarea…">
+      <div id="procDepList" class="dep-picker"></div>
+    </div>
+    <div class="dialog-actions">
+      <p class="summary" id="procSummary"></p>
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="submit" class="btn btn-primary">Agregar proceso</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Editar una tarea ya asignada -->
+<dialog id="editDialog" class="dialog">
+  <form id="editForm" method="dialog" class="form">
+    <h2>Editar tarea <span class="muted" id="editNum"></span></h2>
+    <label>Nombre<input name="title" maxlength="200" required></label>
+    <label>Detalles<textarea name="description" rows="3" maxlength="2000"></textarea></label>
+    <label>Asignada a<select name="assigned_to" id="editAssignee" required></select></label>
+    <p class="muted small" id="editHint"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="submit" class="btn btn-primary">Guardar cambios</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='board.js') }}"></script>{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='board.js') }}"></script>
+<script src="{{ url_for('static', filename='board_processes.js') }}"></script>
+<script src="{{ url_for('static', filename='board_dialogs.js') }}"></script>
+{% endblock %}

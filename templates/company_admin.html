@@ -21,6 +21,25 @@
 </section>
 
 <section class="panel">
+  <h2>Estados de las tareas</h2>
+  <p class="muted small">Cambia cómo se llaman y de qué color se ven los tres estados. Aplica a todo el tablero, la vista de procesos y el PDF.</p>
+  <div id="statusEditor" class="status-editor"></div>
+  <div class="toolbar-group">
+    <button class="btn btn-primary" id="saveStatuses">Guardar estados</button>
+    <button class="btn btn-ghost" id="resetStatuses">Restablecer valores originales</button>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Procesos preestablecidos</h2>
+    <button class="btn btn-primary" id="newTemplate">+ Nuevo proceso</button>
+  </div>
+  <p class="muted small">Define secuencias de pasos que cualquiera puede agregar a la línea de tiempo. Cada etapa empieza cuando se completa la anterior; marca “en paralelo” para que dos pasos ocurran al mismo tiempo.</p>
+  <div id="templateList" class="tpl-list"></div>
+</section>
+
+<section class="panel">
   <h2>Equipos</h2>
   <form id="teamForm" class="inline-form">
     <input name="name" placeholder="Nombre del equipo (p. ej. Ventas)" required>
@@ -62,5 +81,26 @@
   </form>
   <ul id="presetList" class="list"></ul>
 </section>
+
+<dialog id="tplDialog" class="dialog dialog-wide">
+  <form id="tplForm" method="dialog" class="form">
+    <h2 id="tplTitle">Nuevo proceso preestablecido</h2>
+    <label>Nombre del proceso<input name="name" maxlength="150" required placeholder="p. ej. Alta de cliente"></label>
+    <label>Descripción (opcional)<input name="description" maxlength="2000"></label>
+    <div class="field">
+      <div class="field-head">
+        <span class="field-label">Pasos</span>
+        <button type="button" class="btn btn-small btn-ghost" id="addStep">+ Agregar paso</button>
+      </div>
+      <div id="editorSteps" class="editor-steps"></div>
+      <datalist id="presetTitles"></datalist>
+    </div>
+    <div class="field"><span class="field-label">Vista previa</span><div id="tplPreview" class="tpl-flow"></div></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="submit" class="btn btn-primary">Guardar proceso</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='company_admin.js') }}"></script>{% endblock %}
