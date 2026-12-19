@@ -9,6 +9,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
+      - key: DEFAULT_TIMEZONE   # zona para el PDF si el navegador no envía la suya
+        value: America/Mexico_City
       - key: SECRET_KEY
         generateValue: true
       - key: DATABASE_URL      # cadena de conexión de Neon (pooled)

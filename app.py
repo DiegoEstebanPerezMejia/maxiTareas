@@ -2,26 +2,33 @@
 
 Niveles de acceso (todos entran por la misma pantalla, en un solo paso):
   1. Cuenta maestra  -> da o quita acceso a empresas (y por ende a sus miembros).
-  2. Cuenta empresa  -> asocia a sus miembros, arma equipos y la jerarquía (quién asigna a quién)
-                        y ve todas las tareas de la empresa.
-  3. Miembro         -> ve solo las tareas donde participa (asignado, creador o mencionado).
+  2. Cuenta empresa  -> asocia a sus miembros, arma equipos, la jerarquía (quién asigna a quién),
+                        procesos preestablecidos y los nombres/colores de los estados.
+  3. Miembro         -> ve solo las tareas y procesos donde participa (asignado, creador o mencionado).
 """
 import hmac
+import json
 import os
 import re
+import unicodedata
 from collections import defaultdict, deque
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
+from zoneinfo import ZoneInfo
 
-from flask import (Flask, abort, flash, g, jsonify, redirect, render_template,
+from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from models import (STATUSES, Company, Member, PresetTask, Task, Team, db, migrate,
-                    utcnow)
+from models import (HEX_COLOR, STATUSES, Company, Member, PresetTask, Process, ProcessTemplate,
+                    ProcessTemplateStep, Task, Team, db, iso, migrate, utcnow)
+from pdf_export import build_pdf
 
 MENTION_RE = re.compile(r"@([\w.\-]+)")
+MAX_BATCH = 100          # tareas máximas creadas en una sola asignación
+MAX_TEMPLATE_STEPS = 50
+DEFAULT_TZ = os.environ.get("DEFAULT_TIMEZONE", "America/Mexico_City")
 
 
 def normalize_db_url(url: str) -> str:
@@ -122,14 +129,28 @@ def clean(value, max_len: int) -> str:
     return (str(value or "")).strip()[:max_len]
 
 
-def int_list(values) -> set:
-    out = set()
-    for v in values or []:
-        try:
-            out.add(int(v))
-        except (TypeError, ValueError):
-            pass
+def to_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def int_list(values) -> list:
+    """Enteros sin repetir, conservando el orden."""
+    if not isinstance(values, (list, tuple)):
+        values = [values]
+    out = []
+    for v in values:
+        n = to_int(v)
+        if n is not None and n not in out:
+            out.append(n)
     return out
+
+
+def slugify(text: str) -> str:
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-") or "empresa"
 
 
 def username_taken(username: str, exclude_member_id=None) -> bool:
@@ -147,6 +168,10 @@ def presets_for(company_id: int):
             .filter(or_(PresetTask.company_id.is_(None), PresetTask.company_id == company_id))
             .order_by(PresetTask.company_id.isnot(None), PresetTask.title)
             .all())
+
+
+def company_members(company_id: int):
+    return Member.query.filter_by(company_id=company_id).order_by(Member.name).all()
 
 
 # ---- jerarquía
@@ -182,24 +207,42 @@ def assignable_ids(actor, company, members) -> set:
     return allowed & active
 
 
+def check_assignee(member_id, by_id, allowed, where=""):
+    member = by_id.get(member_id)
+    if member is None or not member.active:
+        abort(400, f"La persona elegida{where} no existe o está inactiva.")
+    if member_id not in allowed:
+        abort(403, f"Por la jerarquía de la empresa no puedes asignar tareas a {member.name}{where}.")
+    return member
+
+
 # ---- visibilidad
 
 def visible_tasks(company, member):
     """Lista ordenada por fecha de asignación. Un miembro ve las tareas donde participa
-    (asignado, creador o mencionado) y, como contexto, las tareas ligadas por dependencia."""
+    (asignado, creador o mencionado) y, como contexto, las ligadas por dependencia y el resto
+    de los pasos de los procesos en los que participa."""
     tasks = (Task.query.filter_by(company_id=company.id)
              .order_by(Task.created_at.asc(), Task.id.asc()).all())
     if member is None:
         return [(t, False) for t in tasks]
 
-    own = {t.id for t in tasks
-           if t.assigned_to_id == member.id or t.created_by_id == member.id
-           or any(m.id == member.id for m in t.mentions)}
+    own, processes = set(), set()
+    for t in tasks:
+        if (t.assigned_to_id == member.id or t.created_by_id == member.id
+                or any(m.id == member.id for m in t.mentions)):
+            own.add(t.id)
+            if t.process_id:
+                processes.add(t.process_id)
+    processes |= {p.id for p in Process.query.filter_by(company_id=company.id, created_by_id=member.id)}
+
     related = set()
     for t in tasks:
         if t.id in own:
             related.update(d.id for d in t.depends_on)
             related.update(d.id for d in t.dependents)
+        if t.process_id in processes:
+            related.add(t.id)
     return [(t, t.id not in own) for t in tasks if t.id in own or t.id in related]
 
 
@@ -210,6 +253,72 @@ def serialize_task(task, company, context: bool):
         data["description"] = ""
         data["mentions"] = []
     return data
+
+
+def can_manage_process(process) -> bool:
+    return g.is_admin or (g.member is not None and process.created_by_id == g.member.id)
+
+
+def serialize_process(process, company):
+    return {
+        "id": process.id,
+        "name": process.name,
+        "template_id": process.template_id,
+        "template_name": process.template.name if process.template else None,
+        "created_by_id": process.created_by_id,
+        "created_by_name": process.created_by.name if process.created_by else company.name,
+        "created_at": iso(process.created_at),
+        "can_manage": can_manage_process(process),
+    }
+
+
+def resolve_mentions(members, ids, texts):
+    by_id = {m.id: m for m in members}
+    by_username = {m.username: m for m in members}
+    chosen = set(int_list(ids or []))
+    for txt in texts:
+        for name in MENTION_RE.findall(txt or ""):
+            m = by_username.get(name.lower().rstrip("."))
+            if m:
+                chosen.add(m.id)
+    return [by_id[i] for i in sorted(chosen) if i in by_id and by_id[i].active]
+
+
+def resolve_dependencies(company, raw):
+    dep_ids = set(int_list(raw or []))
+    if not dep_ids:
+        return []
+    visible_ids = {t.id for t, _ in visible_tasks(company, g.member)}
+    if dep_ids - visible_ids:
+        abort(400, "Alguna tarea de la que depende no existe o no la puedes ver.")
+    return Task.query.filter(Task.id.in_(dep_ids), Task.company_id == company.id).all()
+
+
+def inherited_process_id(deps):
+    """Si todas las tareas previas que pertenecen a un proceso son del mismo, la nueva se une a él."""
+    pids = {d.process_id for d in deps if d.process_id}
+    return pids.pop() if len(pids) == 1 else None
+
+
+def validate_statuses(raw) -> dict:
+    if not isinstance(raw, dict):
+        abort(400, "Formato de estados inválido.")
+    out = {}
+    for key in STATUSES:
+        item = raw.get(key)
+        if not isinstance(item, dict):
+            abort(400, "Faltan estados por configurar.")
+        label = clean(item.get("label"), 30)
+        color = str(item.get("color") or "").strip()
+        if not label:
+            abort(400, "Cada estado necesita un nombre.")
+        if not HEX_COLOR.fullmatch(color):
+            abort(400, f"El color de “{label}” no es válido (usa el formato #RRGGBB).")
+        out[key] = {"label": label, "color": color.lower()}
+    labels = [v["label"].lower() for v in out.values()]
+    if len(set(labels)) != len(labels):
+        abort(400, "Cada estado debe tener un nombre distinto.")
+    return out
 
 
 # --------------------------------------------------------------------------- rutas
@@ -346,9 +455,11 @@ def register_routes(app: Flask) -> None:
     @login_required
     def api_board():
         company = g.company
-        members = Member.query.filter_by(company_id=company.id).order_by(Member.name).all()
+        members = company_members(company.id)
         visible = visible_tasks(company, g.member)
         tasks = [serialize_task(t, company, ctx) for t, ctx in visible]
+        proc_ids = {t.process_id for t, _ in visible if t.process_id}
+        processes = Process.query.filter(Process.id.in_(proc_ids)).all() if proc_ids else []
 
         # Filas del tablero: miembros activos (empresa) o quienes aparecen en mis tareas (miembro).
         in_tasks = {t["assigned_to_id"] for t in tasks}
@@ -357,94 +468,115 @@ def register_routes(app: Flask) -> None:
         else:
             rows = [m for m in members if m.id in in_tasks or m.id == g.member.id]
 
+        templates = ProcessTemplate.query.filter_by(company_id=company.id).order_by(ProcessTemplate.name).all()
         return jsonify(
             viewer={"type": "admin", "id": None, "name": company.name} if g.is_admin
             else {"type": "member", **g.member.to_dict()},
             company={"name": company.name},
+            statuses=company.statuses(),
             rows=[m.to_dict() for m in rows],
             members=[m.to_dict() for m in members if m.active],
             assignable=sorted(assignable_ids(g.member, company, members)),
             teams=[t.to_dict() for t in Team.query.filter_by(company_id=company.id).order_by(Team.name)],
             presets=[p.to_dict() for p in presets_for(company.id)],
+            templates=[t.to_dict() for t in templates if t.steps],
+            processes=[serialize_process(p, company) for p in processes],
             tasks=tasks,
         )
 
     @app.post("/api/tareas")
     @login_required
     def api_create_task():
+        """Crea una tarea por cada combinación persona x tarea (texto libre o preestablecidas)."""
         data = payload()
         company = g.company
-        members = Member.query.filter_by(company_id=company.id).all()
+        members = company_members(company.id)
         by_id = {m.id: m for m in members}
+        allowed = assignable_ids(g.member, company, members)
 
-        try:
-            assignee_id = int(data.get("assigned_to"))
-        except (TypeError, ValueError):
-            abort(400, "Elige a quién asignar la tarea.")
-        assignee = by_id.get(assignee_id)
-        if not assignee or not assignee.active:
-            abort(400, "El miembro no existe o está inactivo.")
-        if assignee_id not in assignable_ids(g.member, company, members):
-            abort(403, f"Por la jerarquía de la empresa no puedes asignar tareas a {assignee.name}.")
+        assignee_ids = int_list(data.get("assignees", data.get("assigned_to")))
+        if not assignee_ids:
+            abort(400, "Elige al menos a una persona.")
+        assignees = sorted((check_assignee(a, by_id, allowed) for a in assignee_ids), key=lambda m: m.name.lower())
 
-        preset = None
-        if data.get("preset_id"):
-            preset = PresetTask.query.filter(
-                PresetTask.id == int(data["preset_id"]),
-                or_(PresetTask.company_id.is_(None), PresetTask.company_id == company.id),
-            ).first()
-            if not preset:
-                abort(400, "La tarea preestablecida no existe.")
-            title = preset.title
-            description = clean(data.get("description"), 2000) or (preset.description or "")
+        description = clean(data.get("description"), 2000)
+        preset_ids = int_list(data.get("preset_ids") or ([data["preset_id"]] if data.get("preset_id") else []))
+        if preset_ids:
+            found = {p.id: p for p in PresetTask.query.filter(
+                PresetTask.id.in_(preset_ids),
+                or_(PresetTask.company_id.is_(None), PresetTask.company_id == company.id)).all()}
+            if len(found) != len(preset_ids):
+                abort(400, "Alguna tarea preestablecida no existe.")
+            items = [(found[i].title, description or (found[i].description or ""), found[i].id) for i in preset_ids]
         else:
             title = clean(data.get("title"), 200)
-            description = clean(data.get("description"), 2000)
             if not title:
-                abort(400, "Escribe el título de la tarea.")
+                abort(400, "Escribe el título de la tarea o elige una preestablecida.")
+            items = [(title, description, None)]
 
-        # Menciones: las elegidas en la lista + las escritas como @usuario en el texto.
-        mention_ids = int_list(data.get("mentions"))
-        by_username = {m.username: m for m in members}
-        for name in MENTION_RE.findall(f"{title} {description}"):
-            m = by_username.get(name.lower().rstrip("."))
-            if m:
-                mention_ids.add(m.id)
-        mentions = [by_id[i] for i in mention_ids if i in by_id and by_id[i].active]
+        total = len(items) * len(assignees)
+        if total > MAX_BATCH:
+            abort(400, f"Son {total} tareas; el máximo por asignación es {MAX_BATCH}.")
 
-        # Dependencias: solo tareas que quien asigna puede ver.
-        dep_ids = int_list(data.get("depends_on"))
-        visible_ids = {t.id for t, _ in visible_tasks(company, g.member)}
-        if dep_ids - visible_ids:
-            abort(400, "Alguna tarea de la que depende no existe o no la puedes ver.")
-        deps = Task.query.filter(Task.id.in_(dep_ids)).all() if dep_ids else []
+        mentions = resolve_mentions(members, data.get("mentions"), [description] + [i[0] for i in items])
+        deps = resolve_dependencies(company, data.get("depends_on"))
+        process_id = inherited_process_id(deps)
 
-        task = Task(company_id=company.id, title=title, description=description,
-                    assigned_to_id=assignee.id,
-                    created_by_id=g.member.id if g.member else None,
-                    preset_id=preset.id if preset else None)
-        task.mentions = mentions
-        task.depends_on = deps
-        db.session.add(task)
+        created = []
+        for assignee in assignees:
+            for title, desc, preset_id in items:
+                task = Task(company_id=company.id, title=title, description=desc,
+                            assigned_to_id=assignee.id, preset_id=preset_id, process_id=process_id,
+                            created_by_id=g.member.id if g.member else None)
+                task.mentions = list(mentions)
+                task.depends_on = list(deps)
+                db.session.add(task)
+                created.append(task)
         db.session.commit()
-        return jsonify(serialize_task(task, company, False)), 201
+        return jsonify(count=len(created), created=[serialize_task(t, company, False) for t in created]), 201
 
     @app.patch("/api/tareas/<int:task_id>")
     @login_required
     def api_update_task(task_id):
+        """Cambiar estado (persona asignada) o editar nombre, detalles y responsable (quien asignó / empresa)."""
         task = Task.query.filter_by(id=task_id, company_id=g.company.id).first_or_404()
-        if not g.member or task.assigned_to_id != g.member.id:
-            abort(403, "Solo la persona asignada puede cambiar el estado.")
-        status = payload().get("status")
-        if status not in STATUSES:
-            abort(400, "Estado inválido.")
-        if status != "pendiente" and task.blocked:
-            waiting = ", ".join(f"#{d.id} {d.title}" for d in task.depends_on if d.status != "completada")
-            abort(409, f"Esta tarea está bloqueada hasta que se complete: {waiting}.")
-        task.status = status
-        task.completed_at = utcnow() if status == "completada" else None
+        data = payload()
+        editing = {"title", "description", "assigned_to"} & data.keys()
+        statuses = g.company.statuses()
+
+        if editing and not (g.is_admin or (g.member and task.created_by_id == g.member.id)):
+            abort(403, "Solo quien asignó la tarea (o la empresa) puede editarla.")
+        if "status" in data:
+            if not g.member or task.assigned_to_id != g.member.id:
+                abort(403, "Solo la persona asignada puede cambiar el estado.")
+            if data["status"] not in STATUSES:
+                abort(400, "Estado inválido.")
+            if data["status"] != "pendiente" and task.blocked:
+                waiting = ", ".join(f"#{d.id} {d.title}" for d in task.depends_on if d.status != "completada")
+                abort(409, f"Esta tarea está bloqueada hasta que se complete: {waiting}.")
+
+        if "title" in data:
+            title = clean(data["title"], 200)
+            if not title:
+                abort(400, "La tarea necesita un nombre.")
+            task.title = title
+        if "description" in data:
+            task.description = clean(data["description"], 2000)
+        if "assigned_to" in data:
+            new_id = to_int(data["assigned_to"])
+            if new_id != task.assigned_to_id:
+                members = company_members(g.company.id)
+                check_assignee(new_id, {m.id: m for m in members}, assignable_ids(g.member, g.company, members))
+                task.assigned_to_id = new_id
+                if task.status == "en_proceso":  # la nueva persona aún no la empieza
+                    task.status = "pendiente"
+        if "status" in data:
+            task.status = data["status"]
+            task.completed_at = utcnow() if data["status"] == "completada" else None
         db.session.commit()
-        return jsonify(serialize_task(task, g.company, False))
+        result = serialize_task(task, g.company, False)
+        result["status_label"] = statuses[task.status]["label"]
+        return jsonify(result)
 
     @app.delete("/api/tareas/<int:task_id>")
     @login_required
@@ -456,9 +588,121 @@ def register_routes(app: Flask) -> None:
         db.session.commit()
         return jsonify(ok=True)
 
+    # ---------------------------------------------------------------- API: procesos en la línea de tiempo
+    @app.post("/api/procesos")
+    @login_required
+    def api_create_process():
+        """Agrega un proceso preestablecido: crea sus pasos como tareas ligadas etapa por etapa."""
+        data = payload()
+        company = g.company
+        template = ProcessTemplate.query.filter_by(id=to_int(data.get("template_id")),
+                                                   company_id=company.id).first()
+        if template is None:
+            abort(400, "Elige un proceso preestablecido.")
+        if not template.steps:
+            abort(400, "Ese proceso no tiene pasos.")
+
+        members = company_members(company.id)
+        by_id = {m.id: m for m in members}
+        allowed = assignable_ids(g.member, company, members)
+        chosen = data.get("assignees") if isinstance(data.get("assignees"), dict) else {}
+        step_assignee = {}
+        for step in template.steps:
+            aid = to_int(chosen.get(str(step.id), chosen.get(step.id)))
+            if aid is None:
+                aid = step.default_assignee_id or (g.member.id if g.member else None)
+            if aid is None:
+                abort(400, f"Elige quién hará el paso “{step.title}”.")
+            check_assignee(aid, by_id, allowed, where=f" (paso “{step.title}”)")
+            step_assignee[step.id] = aid
+
+        mentions = resolve_mentions(members, data.get("mentions"), [])
+        deps = resolve_dependencies(company, data.get("depends_on"))
+        process = Process(company_id=company.id, template_id=template.id,
+                          name=clean(data.get("name"), 150) or template.name,
+                          created_by_id=g.member.id if g.member else None)
+        db.session.add(process)
+
+        previous = list(deps)  # la primera etapa espera a las tareas elegidas en "Depende de"
+        created = []
+        for stage in sorted({s.stage for s in template.steps}):
+            current = []
+            for step in (s for s in template.steps if s.stage == stage):
+                task = Task(company_id=company.id, title=step.title, description=step.description or "",
+                            assigned_to_id=step_assignee[step.id], process=process,
+                            created_by_id=g.member.id if g.member else None)
+                task.depends_on = list(previous)
+                task.mentions = list(mentions)
+                db.session.add(task)
+                current.append(task)
+            created += current
+            previous = current
+        db.session.commit()
+        return jsonify(process=serialize_process(process, company),
+                       created=[serialize_task(t, company, False) for t in created]), 201
+
+    @app.patch("/api/procesos/<int:process_id>")
+    @login_required
+    def api_rename_process(process_id):
+        process = Process.query.filter_by(id=process_id, company_id=g.company.id).first_or_404()
+        if not can_manage_process(process):
+            abort(403, "Solo quien agregó el proceso (o la empresa) puede cambiarlo.")
+        name = clean(payload().get("name"), 150)
+        if not name:
+            abort(400, "El proceso necesita un nombre.")
+        process.name = name
+        db.session.commit()
+        return jsonify(serialize_process(process, g.company))
+
+    @app.delete("/api/procesos/<int:process_id>")
+    @login_required
+    def api_delete_process(process_id):
+        process = Process.query.filter_by(id=process_id, company_id=g.company.id).first_or_404()
+        if not can_manage_process(process):
+            abort(403, "Solo quien agregó el proceso (o la empresa) puede eliminarlo.")
+        for task in Task.query.filter_by(process_id=process.id).all():
+            db.session.delete(task)
+        db.session.delete(process)
+        db.session.commit()
+        return jsonify(ok=True)
+
+    # ---------------------------------------------------------------- exportar a PDF
+    @app.get("/exportar.pdf")
+    @login_required
+    def export_pdf():
+        company = g.company
+        members = company_members(company.id)
+        visible = visible_tasks(company, g.member)
+        proc_ids = {t.process_id for t, _ in visible if t.process_id}
+        processes = Process.query.filter(Process.id.in_(proc_ids)).all() if proc_ids else []
+        team = None
+        if g.is_admin and request.args.get("equipo"):
+            team = Team.query.filter_by(id=to_int(request.args["equipo"]), company_id=company.id).first()
+        tz_name = request.args.get("tz") or DEFAULT_TZ
+        pdf = build_pdf(
+            company=company,
+            viewer_name=g.member.name if g.member else f"Cuenta de empresa ({company.name})",
+            is_admin=g.is_admin,
+            visible=visible,
+            processes_by_id={p.id: p for p in processes},
+            members_by_id={m.id: m for m in members},
+            statuses=company.statuses(),
+            include_done=request.args.get("completadas", "1") != "0",
+            team_id=team.id if team else None,
+            team_name=team.name if team else None,
+            tz_name=tz_name,
+        )
+        try:
+            today = datetime.now(ZoneInfo(tz_name)).date().isoformat()
+        except Exception:
+            today = datetime.now(timezone.utc).date().isoformat()
+        filename = f"tareas-{slugify(company.name)}-{today}.pdf"
+        return Response(pdf, mimetype="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
     # ---------------------------------------------------------------- API: admin empresa
     def member_payload(company):
-        members = Member.query.filter_by(company_id=company.id).order_by(Member.name).all()
+        members = company_members(company.id)
         out = []
         for m in members:
             d = m.to_dict()
@@ -466,10 +710,14 @@ def register_routes(app: Flask) -> None:
             out.append(d)
         return out
 
+    def config_payload(company):
+        return {"name": company.name, "allow_peer_assign": company.allow_peer_assign,
+                "statuses": company.statuses()}
+
     @app.get("/api/empresa/config")
     @company_admin_required
     def api_company_config():
-        return jsonify(name=g.company.name, allow_peer_assign=g.company.allow_peer_assign)
+        return jsonify(config_payload(g.company))
 
     @app.patch("/api/empresa/config")
     @company_admin_required
@@ -477,8 +725,12 @@ def register_routes(app: Flask) -> None:
         data = payload()
         if "allow_peer_assign" in data:
             g.company.allow_peer_assign = bool(data["allow_peer_assign"])
+        if data.get("reset_statuses"):
+            g.company.status_config = None
+        elif "statuses" in data:
+            g.company.status_config = json.dumps(validate_statuses(data["statuses"]), ensure_ascii=False)
         db.session.commit()
-        return jsonify(name=g.company.name, allow_peer_assign=g.company.allow_peer_assign)
+        return jsonify(config_payload(g.company))
 
     @app.get("/api/empresa/miembros")
     @company_admin_required
@@ -511,20 +763,19 @@ def register_routes(app: Flask) -> None:
         """Equipo, jefe directo y permiso global, con validaciones de jerarquía."""
         company_id = g.company.id
         if "team_id" in data:
-            tid = data["team_id"]
-            if tid in (None, "", 0):
+            tid = to_int(data["team_id"])
+            if not tid:
                 member.team_id = None
             else:
-                team = Team.query.filter_by(id=int(tid), company_id=company_id).first()
+                team = Team.query.filter_by(id=tid, company_id=company_id).first()
                 if not team:
                     abort(400, "El equipo no existe.")
                 member.team_id = team.id
         if "manager_id" in data:
-            mid = data["manager_id"]
-            if mid in (None, "", 0):
+            mid = to_int(data["manager_id"])
+            if not mid:
                 member.manager_id = None
             else:
-                mid = int(mid)
                 manager = Member.query.filter_by(id=mid, company_id=company_id).first()
                 if not manager:
                     abort(400, "El jefe elegido no existe.")
@@ -603,6 +854,69 @@ def register_routes(app: Flask) -> None:
     def api_delete_company_preset(preset_id):
         preset = PresetTask.query.filter_by(id=preset_id, company_id=g.company.id).first_or_404()
         db.session.delete(preset)
+        db.session.commit()
+        return jsonify(ok=True)
+
+    # ---- procesos preestablecidos (plantillas)
+    def save_template(template, data):
+        name = clean(data.get("name"), 150)
+        if not name:
+            abort(400, "Escribe el nombre del proceso.")
+        steps = data.get("steps")
+        if not isinstance(steps, list) or not steps:
+            abort(400, "Agrega al menos un paso.")
+        if len(steps) > MAX_TEMPLATE_STEPS:
+            abort(400, f"Un proceso puede tener hasta {MAX_TEMPLATE_STEPS} pasos.")
+        member_ids = {m.id for m in company_members(g.company.id)}
+        parsed, stage = [], 0
+        for i, raw in enumerate(steps):
+            raw = raw if isinstance(raw, dict) else {}
+            title = clean(raw.get("title"), 200)
+            if not title:
+                abort(400, f"El paso {i + 1} no tiene nombre.")
+            if not (raw.get("parallel") and i > 0):
+                stage += 1
+            assignee = to_int(raw.get("default_assignee_id")) or None
+            if assignee and assignee not in member_ids:
+                abort(400, f"El responsable del paso {i + 1} no existe.")
+            parsed.append(ProcessTemplateStep(position=i, stage=stage, title=title,
+                                              description=clean(raw.get("description"), 2000),
+                                              default_assignee_id=assignee))
+        template.name = name
+        template.description = clean(data.get("description"), 2000)
+        template.steps.clear()
+        template.steps.extend(parsed)
+
+    @app.get("/api/empresa/procesos")
+    @company_admin_required
+    def api_list_templates():
+        templates = ProcessTemplate.query.filter_by(company_id=g.company.id).order_by(ProcessTemplate.name).all()
+        return jsonify([t.to_dict() for t in templates])
+
+    @app.post("/api/empresa/procesos")
+    @company_admin_required
+    def api_create_template():
+        template = ProcessTemplate(company_id=g.company.id, name="")
+        save_template(template, payload())
+        db.session.add(template)
+        db.session.commit()
+        return jsonify(template.to_dict()), 201
+
+    @app.put("/api/empresa/procesos/<int:template_id>")
+    @company_admin_required
+    def api_update_template(template_id):
+        template = ProcessTemplate.query.filter_by(id=template_id, company_id=g.company.id).first_or_404()
+        save_template(template, payload())
+        db.session.commit()
+        return jsonify(template.to_dict())
+
+    @app.delete("/api/empresa/procesos/<int:template_id>")
+    @company_admin_required
+    def api_delete_template(template_id):
+        template = ProcessTemplate.query.filter_by(id=template_id, company_id=g.company.id).first_or_404()
+        # Los procesos ya agregados a la línea de tiempo se conservan.
+        Process.query.filter_by(template_id=template.id).update({"template_id": None})
+        db.session.delete(template)
         db.session.commit()
         return jsonify(ok=True)
 
