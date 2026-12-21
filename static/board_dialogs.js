@@ -24,13 +24,14 @@ const checkedValues = (container) => [...container.querySelectorAll("input:check
 function memberChip(m, name, checked) {
   return el("label", { class: "chip", title: m.name },
     el("input", { type: "checkbox", name, value: m.id, checked }),
-    m.name + (m.id === meId() ? " (tú)" : ""), m.team_name ? el("small", { text: m.team_name }) : null);
+    m.display + (m.id === meId() ? " (tú)" : ""), m.team_name ? el("small", { text: m.team_name }) : null);
 }
 
 // Lista de tareas para "Depende de" con buscador; conserva las marcadas aunque no coincidan.
-function renderTaskPicker(list, search, keep) {
+function renderTaskPicker(list, search, keep, allow = () => true) {
   const q = search.value.trim().toLowerCase();
   const items = state.tasks.slice().reverse()
+    .filter(allow)
     .filter((t) => keep.includes(t.id) || !q || `#${t.id} ${t.title}`.toLowerCase().includes(q))
     .map((t) => el("label", { class: "dep-option" },
       el("input", { type: "checkbox", name: "depends_on", value: t.id, checked: keep.includes(t.id) }),
@@ -43,7 +44,7 @@ function renderTaskPicker(list, search, keep) {
 
 function mentionChips(list) {
   list.replaceChildren(...state.members.filter((m) => m.id !== meId()).map((m) =>
-    el("label", { class: "chip", title: m.name }, el("input", { type: "checkbox", name: "mentions", value: m.id }), "@" + m.username)));
+    el("label", { class: "chip", title: m.name }, el("input", { type: "checkbox", name: "mentions", value: m.id }), "@" + m.alias)));
   list.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
@@ -66,7 +67,7 @@ function openTaskDialog({ assignee, dependsOn } = {}) {
   if (!state.assignable.length) { toast("No tienes permiso para asignar tareas.", true); return; }
   taskForm.reset();
   const options = state.assignable.map((id) => state.people[id]).filter(Boolean)
-    .sort((a, b) => (b.id === meId()) - (a.id === meId()) || a.name.localeCompare(b.name));
+    .sort((a, b) => (b.id === meId()) - (a.id === meId()) || a.display.localeCompare(b.display));
   const preselect = state.assignable.includes(assignee) ? assignee
     : (meId() && state.assignable.includes(meId()) ? meId() : null);
   assigneeList.replaceChildren(...options.map((m) => memberChip(m, "assignees", m.id === preselect)));
@@ -172,7 +173,7 @@ selectAll(document.getElementById("procDepAll"), procDepList, ["Seleccionar toda
 
 function assignableOptions() {
   return state.assignable.map((id) => state.people[id]).filter(Boolean)
-    .sort((a, b) => (b.id === meId()) - (a.id === meId()) || a.name.localeCompare(b.name));
+    .sort((a, b) => (b.id === meId()) - (a.id === meId()) || a.display.localeCompare(b.display));
 }
 
 function openProcessDialog(templateId) {
@@ -182,7 +183,7 @@ function openProcessDialog(templateId) {
     el("option", { value: t.id, text: `${t.name} (${t.steps.length} pasos, ${t.stages} etapa${t.stages === 1 ? "" : "s"})` })));
   if (state.templates.some((t) => t.id === templateId)) tplSelect.value = templateId;
   bulkAssignee.replaceChildren(el("option", { value: "", text: "— elegir —" }),
-    ...assignableOptions().map((m) => el("option", { value: m.id, text: m.name + (m.id === meId() ? " (tú)" : "") })));
+    ...assignableOptions().map((m) => el("option", { value: m.id, text: m.display + (m.id === meId() ? " (tú)" : "") })));
   mentionChips(procMentionList);
   procDepSearch.value = "";
   renderTaskPicker(procDepList, procDepSearch, []);
@@ -203,12 +204,15 @@ function renderSteps() {
       : (options.some((m) => m.id === meId()) ? meId() : options[0]?.id);
     const unavailable = s.default_assignee_id && s.default_assignee_id !== preferred;
     const select = el("select", { "data-step": s.id, "aria-label": `Responsable de ${s.title}` },
-      ...options.map((m) => el("option", { value: m.id, text: m.name + (m.id === meId() ? " (tú)" : ""), selected: m.id === preferred })));
+      ...options.map((m) => el("option", { value: m.id, text: m.display + (m.id === meId() ? " (tú)" : ""), selected: m.id === preferred })));
+    const first = s.position === tpl.steps[0].position;
     return el("div", { class: "step-row" },
       el("span", { class: "stage-badge", text: `Etapa ${stage}${s.parallel ? " ∥" : ""}`, title: s.parallel ? "En paralelo con el paso anterior" : "" }),
       el("div", {}, el("strong", { text: s.title }),
         s.description ? el("div", { class: "muted small", text: s.description }) : null,
-        unavailable ? el("div", { class: "warn", text: `Responsable sugerido: ${personName(s.default_assignee_id)} (no puedes asignarle)` }) : null),
+        unavailable ? el("div", { class: "warn", text: `Responsable sugerido: ${personName(s.default_assignee_id)} (no puedes asignarle)` }) : null,
+        first ? null : el("label", { class: "par", title: "Si lo desmarcas, este paso no depende de la etapa anterior y puede empezar de inmediato" },
+          el("input", { type: "checkbox", "data-wait": s.id, checked: s.requires_previous }), "Espera al paso anterior")),
       select);
   }));
   updateProcSummary();
@@ -231,11 +235,14 @@ processForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const assignees = {};
   stepRows.querySelectorAll("select").forEach((s) => (assignees[s.dataset.step] = Number(s.value)));
+  const waits = {};
+  stepRows.querySelectorAll("input[data-wait]").forEach((c) => (waits[c.dataset.wait] = c.checked));
   try {
     const res = await api("/api/procesos", { method: "POST", body: {
       template_id: Number(tplSelect.value),
       name: document.getElementById("procName").value,
       assignees,
+      waits,
       mentions: checkedValues(procMentionList),
       depends_on: checkedValues(procDepList),
     } });
@@ -250,6 +257,12 @@ processForm.addEventListener("submit", async (ev) => {
 const editDialog = document.getElementById("editDialog");
 const editForm = document.getElementById("editForm");
 let editing = null;
+const editDepList = document.getElementById("editDepList");
+const editDepSearch = document.getElementById("editDepSearch");
+selectAll(document.getElementById("editDepAll"), editDepList, ["Seleccionar todas", "Quitar todas"]);
+// Solo tareas asignadas antes que la que se edita (así no se forman ciclos).
+const editDepAllowed = (t) => editing && t.id < editing.id;
+editDepSearch.addEventListener("input", () => renderTaskPicker(editDepList, editDepSearch, checkedValues(editDepList), editDepAllowed));
 
 function openEditDialog(t) {
   editing = t;
@@ -259,10 +272,12 @@ function openEditDialog(t) {
   editForm.elements.description.value = t.description;
   const options = assignableOptions();
   if (!options.some((m) => m.id === t.assigned_to_id)) {
-    options.unshift({ id: t.assigned_to_id, name: personName(t.assigned_to_id) + " (actual)" });
+    options.unshift({ id: t.assigned_to_id, display: personName(t.assigned_to_id) + " (actual)" });
   }
   document.getElementById("editAssignee").replaceChildren(...options.map((m) =>
-    el("option", { value: m.id, text: m.name + (m.id === meId() ? " (tú)" : ""), selected: m.id === t.assigned_to_id })));
+    el("option", { value: m.id, text: m.display + (m.id === meId() ? " (tú)" : ""), selected: m.id === t.assigned_to_id })));
+  editDepSearch.value = "";
+  renderTaskPicker(editDepList, editDepSearch, t.depends_on.slice(), editDepAllowed);
   document.getElementById("editHint").textContent =
     `Si cambias a la persona y la tarea estaba en “${statusLabel("en_proceso")}”, regresa a “${statusLabel("pendiente")}”.`;
   editDialog.showModal();
@@ -273,6 +288,8 @@ editForm.addEventListener("submit", async (ev) => {
   const body = { title: editForm.elements.title.value, description: editForm.elements.description.value };
   const assignee = Number(editForm.elements.assigned_to.value);
   if (assignee !== editing.assigned_to_id) body.assigned_to = assignee;
+  const deps = checkedValues(editDepList).sort((a, b) => a - b);
+  if (deps.join() !== editing.depends_on.slice().sort((a, b) => a - b).join()) body.depends_on = deps;
   try {
     await api(`/api/tareas/${editing.id}`, { method: "PATCH", body });
     editDialog.close();
@@ -280,6 +297,84 @@ editForm.addEventListener("submit", async (ev) => {
     await load();
   } catch (e) { toast(e.message, true); }
 });
+
+// ======================================================================= detalle y nota
+const detailDialog = document.getElementById("detailDialog");
+const detailBody = document.getElementById("detailBody");
+
+let detailId = null;
+// Si el detalle sigue abierto tras recargar (p. ej. al cambiar el estado), se muestra actualizado.
+function refreshDetail() {
+  if (detailDialog.open && detailId && state.taskById[detailId]) openDetail(state.taskById[detailId]);
+  else if (detailDialog.open) detailDialog.close();
+}
+
+function openDetail(t, { focusNote = false } = {}) {
+  detailId = t.id;
+  const mine = t.assigned_to_id === meId() && !t.context;
+  const proc = t.process_id ? state.processById[t.process_id] : null;
+  const person = state.people[t.assigned_to_id];
+  const chips = (ids) => ids.map((id) => state.taskById[id]).filter(Boolean).map((d) =>
+    el("button", { class: `dep-chip dep-${d.status}`, title: statusLabel(d.status),
+      onclick: () => openDetail(d) }, `#${d.id} ${d.title}`));
+  const waiting = chips(t.depends_on), after = chips(t.dependents);
+  const fmt = (iso) => iso ? new Date(iso).toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+  let noteBlock;
+  if (mine) {
+    const area = el("textarea", { rows: 4, maxlength: 4000, placeholder: "Escribe un comentario o nota sobre tu avance…" });
+    area.value = t.note || "";
+    noteBlock = el("div", { class: "field" }, area,
+      el("div", { class: "toolbar-group" },
+        el("button", { class: "btn btn-primary btn-small", onclick: () => saveNote(t, area.value) }, "Guardar nota"),
+        t.note ? el("button", { class: "btn btn-link btn-small", onclick: () => saveNote(t, "") }, "Borrar nota") : null,
+        t.note_updated_at ? el("span", { class: "muted small", text: `Actualizada ${fmt(t.note_updated_at)}` }) : null));
+    if (focusNote) setTimeout(() => area.focus(), 50);
+  } else {
+    noteBlock = t.note
+      ? el("div", {}, el("p", { class: "detail-text", text: t.note }),
+          el("div", { class: "muted small", text: `${t.note_by_name || personName(t.assigned_to_id)} · ${fmt(t.note_updated_at)}` }))
+      : el("p", { class: "muted small", text: t.context ? "No disponible (tarea de contexto)." : "La persona asignada aún no deja nota." });
+  }
+
+  const actions = el("div", { class: "task-actions" });
+  if (mine) actions.append(...statusButtons(t, "btn-small"));
+  if (canEdit(t)) actions.append(el("button", { class: "btn btn-small btn-ghost", onclick: () => { detailDialog.close(); openEditDialog(t); } }, "Editar"));
+  actions.append(el("button", { class: "btn btn-small btn-ghost", onclick: () => { detailDialog.close(); focusTask(t.id); } }, "Ver en la línea de tiempo"));
+
+  detailBody.replaceChildren(...[
+    el("div", { class: "detail-head" },
+      el("div", { class: "task-head" },
+        el("span", { class: "task-num", text: `#${t.id}` }),
+        el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
+        t.blocked ? el("span", { class: "badge badge-blocked", text: "🔒 Bloqueada" }) : null,
+        t.context ? el("span", { class: "tag", text: "Contexto" }) : null),
+      el("button", { class: "btn btn-small btn-ghost", onclick: () => detailDialog.close() }, "Cerrar")),
+    el("h2", { class: "detail-title", text: t.title }),
+    el("dl", { class: "detail-meta" },
+      el("dt", { text: "Responsable" }), el("dd", { text: person ? `${person.display} (${person.name})` : personName(t.assigned_to_id) }),
+      el("dt", { text: "Asignó" }), el("dd", { text: `${t.created_by_name} · ${fmt(t.created_at)}` }),
+      proc ? el("dt", { text: "Proceso" }) : null, proc ? el("dd", { text: proc.name }) : null,
+      t.completed_at ? el("dt", { text: statusLabel("completada") }) : null, t.completed_at ? el("dd", { text: fmt(t.completed_at) }) : null),
+    el("section", { class: "detail-section" }, el("h3", { text: "Descripción" }),
+      t.description ? el("p", { class: "detail-text", text: t.description }) : el("p", { class: "muted small", text: "Sin descripción." })),
+    el("section", { class: "detail-section detail-note" }, el("h3", { text: mine ? "Tu nota o comentario" : "Nota de la persona asignada" }), noteBlock),
+    waiting.length ? el("section", { class: "detail-section" }, el("h3", { text: "Espera a" }), el("div", { class: "task-deps" }, ...waiting)) : null,
+    after.length ? el("section", { class: "detail-section" }, el("h3", { text: "La esperan" }), el("div", { class: "task-deps" }, ...after)) : null,
+    t.mentions.length ? el("section", { class: "detail-section" }, el("h3", { text: "Mencionados" }),
+      el("div", { class: "task-mentions" }, ...t.mentions.map((m) => el("span", { class: "mention", title: m.name, text: "@" + m.alias })))) : null,
+    actions].filter(Boolean));  // replaceChildren convertiría null en texto
+  if (!detailDialog.open) detailDialog.showModal();
+}
+
+async function saveNote(t, note) {
+  try {
+    await api(`/api/tareas/${t.id}`, { method: "PATCH", body: { note } });
+    toast(note.trim() ? "Nota guardada" : "Nota borrada");
+    detailDialog.close();
+    await load();
+  } catch (e) { toast(e.message, true); }
+}
 
 // ======================================================================= inicio
 document.querySelectorAll("dialog [data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));

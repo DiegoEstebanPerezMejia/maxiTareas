@@ -17,7 +17,7 @@ const byId = (list) => Object.fromEntries(list.map((x) => [x.id, x]));
 const isAdmin = () => state.viewer.type === "admin";
 const meId = () => state.viewer.id;
 const statusLabel = (key) => state.statuses[key].label;
-const personName = (id) => state.people[id]?.name || "—";
+const personName = (id) => state.people[id]?.display || "—";
 const canEdit = (t) => !t.context && (isAdmin() || t.created_by_id === meId());
 const anyDialogOpen = () => !!document.querySelector("dialog[open]");
 
@@ -33,6 +33,7 @@ async function load() {
     renderLegend();
     document.getElementById("newProcessBtn").hidden = !state.templates.length || !state.assignable.length;
     render();
+    if (typeof refreshDetail === "function") refreshDetail();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -66,6 +67,7 @@ function render() {
   processEl.hidden = view !== "procesos";
   updatePdfLink();
   if (view === "procesos") renderProcesses(); else renderTimeline();
+  updateCollapseAllBtn();
 }
 
 function updatePdfLink() {
@@ -148,14 +150,15 @@ function renderTimeline() {
     bg.style.gridRow = r + 2;
     grid.append(bg);
     const head = el("div", { class: "tl-member" },
-      el("div", { class: "avatar", text: initials(m.name) }),
+      el("div", { class: "avatar", text: initials(m.display) }),
       el("div", { class: "member-info" },
-        el("div", { class: "member-name", title: m.name, text: m.name + (m.id === meId() ? " (tú)" : "") }),
+        el("div", { class: "member-name", title: `${m.display} — ${m.name}`, text: m.display + (m.id === meId() ? " (tú)" : "") }),
+        el("div", { class: "member-full", text: m.name }),
         m.team_name ? el("div", { class: "member-team", text: m.team_name }) : null,
         // En la vista de un miembro los conteos de otros serían parciales: solo se muestran los propios.
         (isAdmin() || m.id === meId()) ? statusCounts(state.tasks.filter((t) => t.assigned_to_id === m.id && !t.context)) : null),
       state.assignable.includes(m.id)
-        ? el("button", { class: "btn btn-small", title: `Asignar tarea a ${m.name}`, onclick: () => openTaskDialog({ assignee: m.id }) }, "+")
+        ? el("button", { class: "btn btn-small", title: `Asignar tarea a ${m.display}`, onclick: () => openTaskDialog({ assignee: m.id }) }, "+")
         : null);
     head.style.gridRow = r + 2;
     grid.append(head);
@@ -173,6 +176,7 @@ function renderTimeline() {
   grid.append(svg);
   timelineEl.append(grid);
   requestAnimationFrame(() => drawLinks(grid, svg, tasks, ".task"));
+  updateCollapseAllBtn();
 }
 
 function statusCounts(tasks) {
@@ -184,8 +188,10 @@ function taskCard(t) {
   const mine = t.assigned_to_id === meId();
   const waiting = t.depends_on.map((id) => state.taskById[id]).filter(Boolean);
   const proc = t.process_id ? state.processById[t.process_id] : null;
+  const collapsed = collapsedTasks.has(t.id);
   const card = el("article", {
-    class: `task task-${t.status}` + (t.context ? " task-context" : "") + (t.blocked ? " task-blocked" : ""),
+    class: `task task-${t.status}` + (t.context ? " task-context" : "") + (t.blocked ? " task-blocked" : "")
+      + (collapsed ? " task-collapsed" : ""),
     "data-id": t.id,
     onmouseenter: () => highlight(timelineEl, t.id, true),
     onmouseleave: () => highlight(timelineEl, t.id, false),
@@ -194,15 +200,21 @@ function taskCard(t) {
       el("span", { class: "task-num", text: `#${t.id}` }),
       el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
       t.blocked ? el("span", { class: "badge badge-blocked", title: "Espera a que se completen las tareas previas", text: "🔒 Bloqueada" }) : null,
-      t.context ? el("span", { class: "tag", text: "Contexto" }) : null),
+      t.context ? el("span", { class: "tag", text: "Contexto" }) : null,
+      el("button", { class: "collapse-btn", "aria-expanded": String(!collapsed),
+        title: collapsed ? "Desplegar tarea" : "Comprimir tarea", onclick: () => toggleCollapsed(t.id) }, collapsed ? "▸" : "▾")),
     proc ? el("button", { class: "proc-chip", title: "Ver el proceso completo", onclick: () => focusProcess(`p${proc.id}`) }, "Proceso: " + proc.name) : null,
     el("h3", { class: "task-title", text: t.title }),
-    t.description ? el("p", { class: "task-desc", text: t.description }) : null,
+    t.description ? el("p", { class: "task-desc clamp-3", text: t.description }) : null,
+    notePreview(t),
     waiting.length ? el("div", { class: "task-deps" }, el("span", { class: "muted", text: "Espera a:" }),
       ...waiting.map((d) => el("span", { class: `dep-chip dep-${d.status}`, title: `${d.title} — ${statusLabel(d.status)}`, text: `#${d.id} ${d.title}` }))) : null,
     t.mentions.length ? el("div", { class: "task-mentions" },
-      ...t.mentions.map((m) => el("span", { class: "mention" + (m.id === meId() ? " mention-me" : ""), title: m.name, text: "@" + m.username }))) : null,
+      ...t.mentions.map((m) => el("span", { class: "mention" + (m.id === meId() ? " mention-me" : ""), title: m.name, text: "@" + m.alias }))) : null,
     el("div", { class: "task-meta", text: `Asignó ${t.created_by_name} · ${fmtDateTime(t.created_at)}` }),
+    (t.description || t.note || (mine && !t.context)) ? el("div", { class: "task-links" },
+      (t.description || t.note) ? el("button", { class: "link-btn", onclick: () => openDetail(t) }, "Ver nota completa") : null,
+      mine && !t.context && !t.note ? el("button", { class: "link-btn", onclick: () => openDetail(t, { focusNote: true }) }, "+ Agregar nota") : null) : null,
   );
   if (t.context) return card;
 
@@ -218,6 +230,49 @@ function taskCard(t) {
   if (actions.childNodes.length) card.append(actions);
   return card;
 }
+
+// Vista previa de la nota que deja la persona asignada.
+function notePreview(t, extraClass = "clamp-2") {
+  if (!t.note) return null;
+  return el("p", { class: `task-note ${extraClass}`, title: t.note },
+    el("strong", { text: `Nota de ${t.note_by_name || personName(t.assigned_to_id)}: ` }), t.note);
+}
+
+// ------------------------------------------------------------------ comprimir / desplegar
+const COLLAPSE_KEY = "maxitareas.comprimidas";
+const collapsedTasks = new Set((() => {
+  try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "[]"); } catch (_) { return []; }
+})());
+
+function saveCollapsed() {
+  try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsedTasks])); } catch (_) { /* opcional */ }
+}
+
+function toggleCollapsed(id) {
+  if (collapsedTasks.has(id)) collapsedTasks.delete(id); else collapsedTasks.add(id);
+  saveCollapsed();
+  render();
+}
+
+function visibleTimelineIds() {
+  return [...timelineEl.querySelectorAll(".task")].map((c) => Number(c.dataset.id));
+}
+
+function updateCollapseAllBtn() {
+  const ids = visibleTimelineIds();
+  const all = ids.length > 0 && ids.every((id) => collapsedTasks.has(id));
+  const btn = document.getElementById("collapseAllBtn");
+  btn.textContent = all ? "Desplegar todas" : "Comprimir todas";
+  btn.hidden = view !== "tiempo";
+}
+
+document.getElementById("collapseAllBtn").addEventListener("click", () => {
+  const ids = visibleTimelineIds();
+  const all = ids.every((id) => collapsedTasks.has(id));
+  ids.forEach((id) => (all ? collapsedTasks.delete(id) : collapsedTasks.add(id)));
+  saveCollapsed();
+  render();
+});
 
 // Botones de estado para la persona asignada (usa los nombres definidos por la empresa).
 function statusButtons(t, size, compact = false) {

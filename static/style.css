@@ -13,7 +13,7 @@
 body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text); background: var(--bg); }
 h1, h2, h3 { margin: 0 0 .5rem; line-height: 1.2; }
 .muted { color: var(--muted); } .small { font-size: 13px; }
-.container { max-width: 1100px; margin: 0 auto; padding: 24px 16px 60px; }
+.container { max-width: 1240px; margin: 0 auto; padding: 24px 16px 60px; }
 [hidden] { display: none !important; }
 
 /* ---------- Botones ---------- */
@@ -165,7 +165,7 @@ body.auth main { width: 100%; max-width: 400px; }
 .proc-stage { display: flex; flex-direction: column; gap: 10px; flex: none; position: relative; z-index: 2; }
 .stage-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .proc-links { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; overflow: visible; }
-.step { width: 210px; display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; border-radius: 8px; border-width: 1px 1px 1px 4px; border-style: solid; }
+.step { position: relative; width: 230px; display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; border-radius: 8px; border-width: 1px 1px 1px 4px; border-style: solid; }
 .step-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .step-title { all: unset; cursor: pointer; font-weight: 700; font-size: 14px; line-height: 1.3; word-break: break-word; }
 .step-title:hover { text-decoration: underline; }
@@ -209,7 +209,8 @@ body.auth main { width: 100%; max-width: 400px; }
 .table th { font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: .04em; }
 .table .actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .table .center { text-align: center; }
-.table select { min-width: 150px; }
+.table select { min-width: 130px; max-width: 190px; }
+.table .actions .btn { padding: 4px 9px; }
 .table-wrap { overflow-x: auto; }
 .row-inactive td { opacity: .55; }
 .pill { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; }
@@ -239,7 +240,7 @@ body.auth main { width: 100%; max-width: 400px; }
 .editor-step .inputs input { padding: 7px 9px; font-size: 14px; }
 .editor-step select { padding: 7px 9px; font-size: 14px; }
 .editor-step .tools { display: flex; gap: 4px; }
-.editor-step .par { font-weight: 500; font-size: 12px; display: flex; align-items: center; gap: 5px; }
+.par { font-weight: 500; font-size: 12px; display: flex; align-items: center; gap: 5px; }
 
 /* Organigrama */
 .org { overflow-x: auto; padding: 8px 0; }
@@ -252,6 +253,44 @@ body.auth main { width: 100%; max-width: 400px; }
 .org-node { display: inline-flex; align-items: center; gap: 10px; padding: 8px 14px 8px 8px; border: 1px solid var(--border); border-radius: 10px; background: #fafbfd; }
 .org-inactive { opacity: .5; }
 .org-name { font-weight: 700; }
+
+/* ---------- Maxitareas: acceso, alias, notas, comprimir ---------- */
+.brand-company { font-weight: 500; color: var(--muted); font-size: 15px; }
+.brand-auth { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; color: var(--primary-dark); }
+
+.member-full { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alias-edit { display: flex; align-items: center; gap: 2px; margin-top: 2px; }
+.inline-input { padding: 4px 8px; font-size: 13px; width: 120px; }
+.inline-input.num { width: 84px; font-variant-numeric: tabular-nums; }
+.pending-count { display: inline-block; min-width: 26px; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 12px; background: color-mix(in srgb, var(--st-pendiente) 14%, #fff); color: var(--st-pendiente); }
+.step-opts { display: flex; gap: 14px; flex-wrap: wrap; }
+
+.clamp-2, .clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.clamp-2 { -webkit-line-clamp: 2; } .clamp-3 { -webkit-line-clamp: 3; }
+.task-note { margin: 0; font-size: 12px; line-height: 1.4; color: #24304d; background: rgba(47,91,234,.07); border-left: 3px solid var(--primary); border-top: 4px solid transparent; border-bottom: 4px solid transparent; padding: 0 8px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }
+.task-links { display: flex; gap: 12px; flex-wrap: wrap; }
+.collapse-btn { margin-left: auto; border: none; background: none; cursor: pointer; font-size: 15px; line-height: 1; color: var(--muted); padding: 2px 4px; border-radius: 4px; }
+.collapse-btn:hover { background: rgba(0,0,0,.06); color: var(--text); }
+.task-collapsed { gap: 4px; padding: 8px 10px; }
+.task-collapsed > :not(.task-head):not(.task-title) { display: none; }
+.task-collapsed .task-title { font-size: 14px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+/* Vista de procesos: detalle y vista previa (mismo tamaño que "Asignó") */
+.step-top { padding-right: 78px; }
+.step-detail-btn { position: absolute; top: 7px; right: 8px; font: inherit; font-size: 11px; font-weight: 700; color: var(--primary); background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; cursor: pointer; }
+.step-detail-btn:hover { border-color: var(--primary); }
+.step-desc, .step-meta { margin: 0; font-size: 12px; line-height: 1.4; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+.step-desc { color: #3c4456; }
+
+/* Detalle de tarea */
+.detail-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.detail-title { margin: 0; font-size: 20px; word-break: break-word; }
+.detail-meta { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+.detail-meta dt { color: var(--muted); } .detail-meta dd { margin: 0; }
+.detail-section h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 6px; }
+.detail-text { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+.detail-note { background: rgba(47,91,234,.05); border: 1px solid #dfe6fb; border-radius: 10px; padding: 12px; }
+button.dep-chip { cursor: pointer; font: inherit; font-size: 12px; }
 
 @media (max-width: 760px) {
   :root { --rowhead: 130px; --col: 220px; }

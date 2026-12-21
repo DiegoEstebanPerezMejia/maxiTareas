@@ -156,9 +156,13 @@ function stepCard(t, groupIds) {
       el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
       t.blocked ? el("span", { title: "Bloqueada: espera a tareas previas", text: "🔒" }) : null,
       t.context ? el("span", { class: "tag", text: "Contexto" }) : null),
+    el("button", { class: "step-detail-btn", title: "Ver detalle de la tarea", onclick: () => openDetail(t) }, "Ver detalle"),
     el("button", { class: "step-title", title: "Ver en la línea de tiempo", onclick: () => focusTask(t.id) }, t.title),
+    t.description ? el("p", { class: "step-desc clamp-3", text: t.description }) : null,
+    notePreview(t, "step-note clamp-2"),
     el("div", { class: "step-who" }, el("span", { class: "avatar avatar-xs", text: initials(personName(t.assigned_to_id)) }),
       personName(t.assigned_to_id) + (mine ? " (tú)" : "")),
+    el("div", { class: "step-meta", text: `Asignó ${t.created_by_name}` }),
     external.length ? el("div", { class: "step-ext", text: `Espera a ${external.map((d) => "#" + d).join(", ")} (fuera de este grupo)` }) : null,
   );
   if (!t.context) {

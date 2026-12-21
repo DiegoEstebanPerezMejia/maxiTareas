@@ -70,7 +70,7 @@ function managerOptions(member) {
   const blocked = member ? new Set([member.id, ...descendantsOf(member.id)]) : new Set();
   return [el("option", { value: "", text: "Sin jefe (nivel superior)" }),
     ...members.filter((m) => !blocked.has(m.id)).map((m) =>
-      el("option", { value: m.id, text: m.name + (m.active ? "" : " (inactivo)"), selected: member && m.id === member.manager_id }))];
+      el("option", { value: m.id, text: `${m.display} (${m.name})` + (m.active ? "" : " (inactivo)"), selected: member && m.id === member.manager_id }))];
 }
 
 function fillAddFormSelects() {
@@ -81,11 +81,19 @@ function fillAddFormSelects() {
 
 function renderMembers() {
   const rows = document.getElementById("memberRows");
-  const names = Object.fromEntries(members.map((m) => [m.id, m.name]));
+  const names = Object.fromEntries(members.map((m) => [m.id, m.display]));
   rows.replaceChildren(...members.map((m) => {
     const targets = m.can_assign_to.map((id) => names[id]);
     return el("tr", { class: m.active ? "" : "row-inactive" },
-      el("td", {}, el("strong", { text: m.name }), el("div", { class: "muted small", text: "@" + m.username })),
+      el("td", {}, el("strong", { text: m.name }),
+        el("div", { class: "alias-edit" }, el("span", { class: "muted", text: "@" }),
+          el("input", { class: "inline-input", value: m.alias, maxlength: 30, "aria-label": `Alias de ${m.name}`,
+            onchange: (e) => update(m, { alias: e.target.value }) }))),
+      el("td", {}, el("input", { class: "inline-input", value: m.username, maxlength: 80, autocapitalize: "none",
+        "aria-label": `Usuario de ${m.name}`, onchange: (e) => update(m, { username: e.target.value }) })),
+      el("td", { class: "center" }, m.pending
+        ? el("span", { class: "pending-count", title: "Tareas sin completar", text: String(m.pending) })
+        : el("span", { class: "muted", text: "0" })),
       el("td", {}, el("select", { class: "compact", onchange: (e) => update(m, { team_id: e.target.value || null }) }, ...teamOptions(m.team_id))),
       el("td", {}, el("select", { class: "compact", onchange: (e) => update(m, { manager_id: e.target.value || null }) }, ...managerOptions(m))),
       el("td", { class: "center" }, el("input", { type: "checkbox", checked: m.can_assign_all,
@@ -97,9 +105,12 @@ function renderMembers() {
       el("td", { class: "actions" },
         el("button", { class: "btn btn-small " + (m.active ? "btn-red" : "btn-green"), onclick: () => update(m, { active: !m.active }) },
           m.active ? "Quitar acceso" : "Dar acceso"),
-        el("button", { class: "btn btn-small btn-ghost", onclick: () => resetPwd(m) }, "Contraseña")));
+        el("button", { class: "btn btn-small btn-ghost", onclick: () => resetPwd(m) }, "Contraseña"),
+        el("button", { class: "btn btn-small btn-ghost", disabled: !m.pending,
+          title: m.pending ? "Pasar sus tareas pendientes a otra persona" : "No tiene tareas pendientes",
+          onclick: () => openTransfer(m) }, "Transferir pendientes")));
   }));
-  if (!members.length) rows.append(el("tr", {}, el("td", { colspan: 7, class: "muted", text: "Aún no hay miembros." })));
+  if (!members.length) rows.append(el("tr", {}, el("td", { colspan: 9, class: "muted", text: "Aún no hay miembros." })));
 }
 
 async function update(m, body) {
@@ -110,7 +121,7 @@ async function update(m, body) {
 }
 
 async function resetPwd(m) {
-  const pwd = prompt(`Nueva contraseña para ${m.name} (mín. 6 caracteres):`);
+  const pwd = prompt(`Nueva contraseña para ${m.display} (mín. 6 caracteres):`);
   if (!pwd) return;
   try {
     await api(`/api/empresa/miembros/${m.id}`, { method: "PATCH", body: { password: pwd } });
@@ -118,14 +129,52 @@ async function resetPwd(m) {
   } catch (e) { toast(e.message, true); }
 }
 
+// ---------------------------------------------------------------- transferir pendientes
+let transferFrom = null;
+const transferDialog = document.getElementById("transferDialog");
+
+function openTransfer(m) {
+  transferFrom = m;
+  const n = m.pending;
+  const options = members.filter((x) => x.active && x.id !== m.id);
+  if (!options.length) { toast("No hay otro miembro activo que pueda recibir las tareas.", true); return; }
+  document.getElementById("transferInfo").replaceChildren(
+    el("strong", { text: `${m.display} (${m.name})` }),
+    ` tiene ${n} tarea${n === 1 ? "" : "s"} sin completar. Elige quién las recibirá.`);
+  document.getElementById("transferTo").replaceChildren(el("option", { value: "", text: "— Elige a una persona —" }),
+    ...options.map((x) => el("option", { value: x.id, text: `${x.display} (${x.name})${x.team_name ? " · " + x.team_name : ""}` })));
+  const deactivate = document.getElementById("transferDeactivate");
+  deactivate.checked = m.active;
+  deactivate.disabled = !m.active;
+  document.getElementById("transferDeactivateLabel").textContent = m.active
+    ? `Quitarle el acceso a ${m.display} después` : `${m.display} ya no tiene acceso`;
+  transferDialog.showModal();
+}
+
+document.getElementById("transferForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const to = Number(document.getElementById("transferTo").value);
+  if (!to) { toast("Elige quién recibirá las tareas.", true); return; }
+  try {
+    const r = await api(`/api/empresa/miembros/${transferFrom.id}/transferir`, { method: "POST",
+      body: { to, deactivate: document.getElementById("transferDeactivate").checked } });
+    transferDialog.close();
+    toast(`${r.moved} tarea${r.moved === 1 ? "" : "s"} de ${r.source} ahora son de ${r.target}` + (r.deactivated ? `. ${r.source} ya no tiene acceso.` : "."));
+    await loadAll();
+    await loadTemplates();
+  } catch (e) { toast(e.message, true); }
+});
+
 document.getElementById("memberForm").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const body = formData(ev.target);
   body.team_id = body.team_id || null;
   body.manager_id = body.manager_id || null;
+  if (!body.alias) delete body.alias;
   try {
-    await api("/api/empresa/miembros", { method: "POST", body });
-    ev.target.reset(); toast("Miembro agregado"); await loadAll();
+    const created = await api("/api/empresa/miembros", { method: "POST", body });
+    ev.target.reset(); await loadAll();
+    toast(`${created.name} agregado. Entra con el usuario ${created.username}.`);
   } catch (e) { toast(e.message, true); }
 });
 
@@ -139,7 +188,7 @@ function renderOrg() {
       el("div", { class: "org-node" + (m.active ? "" : " org-inactive") },
         el("div", { class: "avatar avatar-sm", text: m.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() }),
         el("div", {},
-          el("div", { class: "org-name", text: m.name }),
+          el("div", { class: "org-name", text: `${m.display} · ${m.name}` }),
           el("div", { class: "muted small", text: (m.team_id ? teamName[m.team_id] : "Sin equipo") + (m.can_assign_all ? " · asigna a todos" : "") }))),
       kids.length ? el("ul", {}, ...kids.map(node)) : null);
   };
@@ -237,7 +286,8 @@ function flowPreview(steps) {
   stageGroups(steps).forEach((group, i) => {
     if (i) nodes.push(el("span", { class: "tpl-arrow", text: "→" }));
     nodes.push(el("div", { class: "tpl-stage" }, el("small", { class: "muted", text: `Etapa ${i + 1}` }),
-      ...group.map((s) => el("span", { text: s.title || "(sin nombre)" }))));
+      ...group.map((s, j) => el("span", { title: (i > 0 && s.requires_previous === false) ? "No espera al paso anterior" : "",
+        text: (s.title || "(sin nombre)") + ((i > 0 && s.requires_previous === false) ? " ⇢ sin esperar" : "") }))));
   });
   return nodes;
 }
@@ -265,8 +315,9 @@ function openTemplateEditor(t) {
   tplForm.elements.name.value = t ? t.name : "";
   tplForm.elements.description.value = t ? t.description : "";
   editorSteps = t
-    ? t.steps.map((s) => ({ title: s.title, description: s.description, default_assignee_id: s.default_assignee_id, parallel: s.parallel }))
-    : [{ title: "", description: "", default_assignee_id: null, parallel: false }];
+    ? t.steps.map((s) => ({ title: s.title, description: s.description, default_assignee_id: s.default_assignee_id,
+        parallel: s.parallel, requires_previous: s.requires_previous }))
+    : [{ title: "", description: "", default_assignee_id: null, parallel: false, requires_previous: true }];
   document.getElementById("presetTitles").replaceChildren(...presetCache.map((p) => el("option", { value: p.title })));
   renderEditorSteps();
   tplDialog.showModal();
@@ -284,12 +335,17 @@ function renderEditorSteps() {
           oninput: (e) => { s.title = e.target.value; renderPreview(); } }),
         el("input", { value: s.description || "", placeholder: "Detalles (opcional)", maxlength: 2000,
           oninput: (e) => { s.description = e.target.value; } }),
-        i > 0 ? el("label", { class: "par" },
-          el("input", { type: "checkbox", checked: s.parallel, onchange: (e) => { s.parallel = e.target.checked; renderEditorSteps(); } }),
-          "En paralelo con el paso anterior") : null),
+        i > 0 ? el("div", { class: "step-opts" },
+          el("label", { class: "par" },
+            el("input", { type: "checkbox", checked: s.requires_previous !== false,
+              onchange: (e) => { s.requires_previous = e.target.checked; renderPreview(); } }),
+            "Espera al paso anterior"),
+          el("label", { class: "par" },
+            el("input", { type: "checkbox", checked: s.parallel, onchange: (e) => { s.parallel = e.target.checked; renderEditorSteps(); } }),
+            "En paralelo con el paso anterior")) : null),
       el("select", { "aria-label": "Responsable sugerido", onchange: (e) => { s.default_assignee_id = Number(e.target.value) || null; } },
         el("option", { value: "", text: "Responsable: quien lo agregue" }),
-        ...members.filter((m) => m.active).map((m) => el("option", { value: m.id, text: m.name, selected: m.id === s.default_assignee_id }))),
+        ...members.filter((m) => m.active).map((m) => el("option", { value: m.id, text: `${m.display} (${m.name})`, selected: m.id === s.default_assignee_id }))),
       el("div", { class: "tools" },
         el("button", { type: "button", class: "btn btn-xs btn-ghost", title: "Subir", disabled: i === 0, onclick: () => moveStep(i, -1) }, "↑"),
         el("button", { type: "button", class: "btn btn-xs btn-ghost", title: "Bajar", disabled: i === editorSteps.length - 1, onclick: () => moveStep(i, 1) }, "↓"),
@@ -310,7 +366,7 @@ function moveStep(i, delta) {
 }
 
 document.getElementById("addStep").addEventListener("click", () => {
-  editorSteps.push({ title: "", description: "", default_assignee_id: null, parallel: false });
+  editorSteps.push({ title: "", description: "", default_assignee_id: null, parallel: false, requires_previous: true });
   renderEditorSteps();
   const inputs = document.querySelectorAll("#editorSteps .inputs input[list]");
   inputs[inputs.length - 1]?.focus();
