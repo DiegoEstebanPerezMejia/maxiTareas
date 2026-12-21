@@ -3,10 +3,10 @@
 {% block main_class %}board-main{% endblock %}
 {% block header %}
 <header class="topbar">
-  <div class="brand"><span class="logo">✓</span> {{ company.name }}</div>
+  <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }}</span></div>
   <div class="topbar-right">
     {% if is_admin %}<a class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
-    <span class="who">{{ me.name if me else 'Cuenta de empresa' }}</span>
+    <span class="who">{{ (me.alias or me.name) if me else 'Cuenta de empresa' }}</span>
     <a class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
 </header>
@@ -20,6 +20,7 @@
     </div>
     <select id="teamFilter" class="compact" {% if not is_admin %}hidden{% endif %} aria-label="Filtrar por equipo"></select>
     <label class="toggle"><input type="checkbox" id="showDone" checked> <span id="showDoneLabel">Mostrar completadas</span></label>
+    <button type="button" class="btn btn-ghost btn-small" id="collapseAllBtn" title="Desplegar o comprimir todas las tarjetas de la línea de tiempo">Comprimir todas</button>
   </div>
   <div class="toolbar-group">
     <a class="btn btn-ghost" id="pdfBtn" href="{{ url_for('export_pdf') }}">Descargar PDF</a>
@@ -128,11 +129,24 @@
     <label>Detalles<textarea name="description" rows="3" maxlength="2000"></textarea></label>
     <label>Asignada a<select name="assigned_to" id="editAssignee" required></select></label>
     <p class="muted small" id="editHint"></p>
+    <div class="field">
+      <div class="field-head">
+        <span class="field-label">Depende de <span class="muted small">(desmarca para quitar la dependencia)</span></span>
+        <button type="button" class="link-btn" id="editDepAll"></button>
+      </div>
+      <input type="search" id="editDepSearch" class="compact" placeholder="Buscar tarea anterior…">
+      <div id="editDepList" class="dep-picker"></div>
+    </div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
       <button type="submit" class="btn btn-primary">Guardar cambios</button>
     </div>
   </form>
+</dialog>
+
+<!-- Detalle de una tarea: descripción completa y nota de la persona asignada -->
+<dialog id="detailDialog" class="dialog">
+  <div id="detailBody" class="form"></div>
 </dialog>
 {% endblock %}
 {% block scripts %}

@@ -2,7 +2,7 @@
 {% block title %}Administrar empresa{% endblock %}
 {% block header %}
 <header class="topbar">
-  <div class="brand"><span class="logo">✓</span> {{ company.name }} · Administración</div>
+  <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }} · Administración</span></div>
   <div class="topbar-right">
     <a class="btn btn-primary" href="{{ url_for('board') }}">Ver tablero</a>
     <a class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
@@ -50,17 +50,18 @@
 
 <section class="panel">
   <h2>Miembros y jerarquía</h2>
-  <p class="muted small">Cada miembro entra directamente con su usuario y contraseña. Los usuarios son únicos en todo el sistema.</p>
+  <p class="muted small">Cada miembro entra directamente con su <strong>usuario</strong> y <strong>contraseña</strong> (los usuarios son únicos en todo el sistema). El <strong>alias</strong> es el nombre con el que aparece en el tablero y con el que lo mencionan (@alias); si lo dejas vacío se usa el usuario. Puedes editar ambos directamente en la tabla. Si alguien deja el equipo, usa <strong>Transferir pendientes</strong> para pasar sus tareas a otra persona.</p>
   <form id="memberForm" class="inline-form">
     <input name="name" placeholder="Nombre completo" required>
-    <input name="username" placeholder="Usuario (sin espacios)" pattern="[A-Za-z0-9._\-]+" required>
+    <input name="username" placeholder="Usuario (sin espacios)" pattern="[A-Za-z0-9._\-]+" autocapitalize="none" required>
+    <input name="alias" placeholder="Alias o apodo (opcional)" maxlength="30">
     <input name="password" type="password" placeholder="Contraseña (mín. 6)" minlength="6" required>
     <select name="team_id" class="team-select"></select>
     <select name="manager_id" class="manager-select"></select>
     <button class="btn btn-primary">Agregar miembro</button>
   </form>
   <div class="table-wrap">
-  <table class="table"><thead><tr><th>Miembro</th><th>Equipo</th><th>Jefe directo</th><th>Asigna a todos</th><th>Puede asignar a</th><th>Estado</th><th></th></tr></thead>
+  <table class="table"><thead><tr><th>Miembro y alias</th><th>Usuario</th><th>Pendientes</th><th>Equipo</th><th>Jefe directo</th><th>Asigna a todos</th><th>Puede asignar a</th><th>Estado</th><th></th></tr></thead>
     <tbody id="memberRows"></tbody></table>
   </div>
 </section>
@@ -81,6 +82,20 @@
   </form>
   <ul id="presetList" class="list"></ul>
 </section>
+
+<dialog id="transferDialog" class="dialog">
+  <form id="transferForm" method="dialog" class="form">
+    <h2>Transferir tareas pendientes</h2>
+    <p id="transferInfo"></p>
+    <label>Asignarlas a<select id="transferTo" required></select></label>
+    <label class="toggle"><input type="checkbox" id="transferDeactivate" checked> <span id="transferDeactivateLabel">Quitarle el acceso después</span></label>
+    <p class="muted small">Las tareas “en proceso” regresan a “pendiente” para la nueva persona. Las completadas se quedan como están, para conservar el historial. Los procesos preestablecidos que sugerían a esta persona como responsable pasan a sugerir a la nueva.</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="submit" class="btn btn-primary">Transferir</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="tplDialog" class="dialog dialog-wide">
   <form id="tplForm" method="dialog" class="form">
