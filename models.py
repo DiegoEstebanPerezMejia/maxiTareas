@@ -116,14 +116,26 @@ class Member(PasswordMixin, db.Model):
     manager_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
     # Excepción: puede asignar tareas a cualquier miembro de la empresa (p. ej. coordinación).
     can_assign_all = db.Column(db.Boolean, nullable=False, default=False)
+    # Apodo visible en el tablero y usado para @menciones (único dentro de la empresa).
+    alias = db.Column(db.String(40), nullable=True)
+    # Número de acceso de una versión anterior (ya no se usa para entrar; se conserva).
+    login_number = db.Column(db.String(12), nullable=True, unique=True)
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
 
     team = db.relationship("Team")
 
-    def to_dict(self):
-        return {"id": self.id, "name": self.name, "username": self.username, "active": self.active,
+    @property
+    def display(self) -> str:
+        return self.alias or self.name
+
+    def to_dict(self, include_login: bool = False):
+        data = {"id": self.id, "name": self.name, "alias": self.alias or self.username,
+                "display": self.display, "active": self.active,
                 "team_id": self.team_id, "team_name": self.team.name if self.team else None,
                 "manager_id": self.manager_id, "can_assign_all": self.can_assign_all}
+        if include_login:  # el usuario de acceso solo lo ve la cuenta de la empresa
+            data["username"] = self.username
+        return data
 
 
 class PresetTask(db.Model):
@@ -177,10 +189,13 @@ class ProcessTemplateStep(db.Model):
     description = db.Column(db.Text, default="")
     default_assignee_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"),
                                     nullable=True)
+    # Si es False, el paso no espera a la etapa anterior (puede empezar de inmediato).
+    requires_previous = db.Column(db.Boolean, nullable=False, default=True)
 
     def to_dict(self):
         return {"id": self.id, "position": self.position, "stage": self.stage, "title": self.title,
-                "description": self.description or "", "default_assignee_id": self.default_assignee_id}
+                "description": self.description or "", "default_assignee_id": self.default_assignee_id,
+                "requires_previous": self.requires_previous}
 
 
 class Process(db.Model):
@@ -234,9 +249,14 @@ class Task(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, index=True)
     updated_at = db.Column(db.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     completed_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    # Nota o comentario de la persona asignada.
+    note = db.Column(db.Text, nullable=True)
+    note_by_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
+    note_updated_at = db.Column(db.DateTime(timezone=True), nullable=True)
 
     assigned_to = db.relationship("Member", foreign_keys=[assigned_to_id])
     created_by = db.relationship("Member", foreign_keys=[created_by_id])
+    note_by = db.relationship("Member", foreign_keys=[note_by_id])
     process = db.relationship("Process", backref=db.backref("tasks", lazy="select"))
     mentions = db.relationship("Member", secondary=task_mentions, lazy="selectin")
     depends_on = db.relationship(
@@ -260,15 +280,28 @@ class Task(db.Model):
             "blocked": self.blocked,
             "assigned_to_id": self.assigned_to_id,
             "created_by_id": self.created_by_id,
-            "created_by_name": self.created_by.name if self.created_by else company_name,
+            "created_by_name": self.created_by.display if self.created_by else company_name,
             "process_id": self.process_id,
-            "mentions": [{"id": m.id, "name": m.name, "username": m.username} for m in self.mentions],
+            "mentions": [{"id": m.id, "name": m.name, "alias": m.alias or m.username} for m in self.mentions],
             "depends_on": [d.id for d in self.depends_on],
             "dependents": [d.id for d in self.dependents],
             "from_preset": self.preset_id is not None,
             "created_at": iso(self.created_at),
             "completed_at": iso(self.completed_at),
+            "note": self.note or "",
+            "note_by_name": self.note_by.display if self.note_by else None,
+            "note_updated_at": iso(self.note_updated_at),
         }
+
+
+class LoginFailure(db.Model):
+    """Intentos fallidos de acceso por número/usuario y por IP (los PIN son cortos)."""
+    __tablename__ = "login_failures"
+
+    key = db.Column(db.String(120), primary_key=True)
+    count = db.Column(db.Integer, nullable=False, default=0)
+    first_at = db.Column(db.DateTime(timezone=True), default=utcnow)
+    locked_until = db.Column(db.DateTime(timezone=True), nullable=True)
 
 
 # --------------------------------------------------------------------------- migración
@@ -281,7 +314,15 @@ NEW_COLUMNS = [
     ("members", "manager_id", "INTEGER REFERENCES members(id) ON DELETE SET NULL"),
     ("members", "can_assign_all", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("tasks", "process_id", "INTEGER REFERENCES processes(id) ON DELETE SET NULL"),
+    ("members", "alias", "VARCHAR(40)"),
+    ("members", "login_number", "VARCHAR(12)"),
+    ("tasks", "note", "TEXT"),
+    ("tasks", "note_by_id", "INTEGER REFERENCES members(id) ON DELETE SET NULL"),
+    ("tasks", "note_updated_at", "TIMESTAMP WITH TIME ZONE"),
+    ("process_template_steps", "requires_previous", "BOOLEAN NOT NULL DEFAULT TRUE"),
 ]
+
+FIRST_LOGIN_NUMBER = 1001
 
 
 def migrate() -> None:
@@ -292,3 +333,6 @@ def migrate() -> None:
             existing = {c["name"] for c in insp.get_columns(table)}
             if column not in existing:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_members_login_number ON members (login_number)"))
+        # Miembros de versiones anteriores: su alias inicial es su usuario.
+        conn.execute(text("UPDATE members SET alias = username WHERE alias IS NULL"))

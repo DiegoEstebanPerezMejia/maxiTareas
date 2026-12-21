@@ -34,8 +34,8 @@ ok(r.headers["Location"].endswith("/empresa/admin"), "empresa entra en un paso")
 tv = adm.post("/api/empresa/equipos", json={"name": "Ventas"}, headers=H).json["id"]
 
 
-def mk(name, u, **kw):
-    r = adm.post("/api/empresa/miembros", json={"name": name, "username": u, "password": "secreto1", **kw}, headers=H)
+def mk(name, alias, **kw):
+    r = adm.post("/api/empresa/miembros", json={"name": name, "username": alias, "alias": alias, "password": "secreto1", **kw}, headers=H)
     assert r.status_code == 201, r.json
     return r.json["id"]
 
@@ -46,6 +46,27 @@ ana = mk("Ana Vendedora", "ana", team_id=tv, manager_id=ger)
 beto = mk("Beto Vendedor", "beto", team_id=tv, manager_id=ger)
 coord = mk("Coco Coordinadora", "coco", can_assign_all=True)
 ok(adm.post("/api/empresa/miembros", json={"name": "X", "username": "acme", "password": "secreto1"}, headers=H).status_code == 400, "usuario repetido con empresa rechazado")
+ok(adm.post("/api/empresa/miembros", json={"name": "X", "username": "equis", "alias": "Ana", "password": "secreto1"}, headers=H).status_code == 400, "alias repetido (sin importar mayúsculas) rechazado")
+ok(adm.post("/api/empresa/miembros", json={"name": "X", "username": "equis", "password": "123"}, headers=H).status_code == 400, "contraseña corta rechazada")
+r = adm.post("/api/empresa/miembros", json={"name": "Sin Alias", "username": "sin.alias", "password": "secreto1"}, headers=H)
+ok(r.status_code == 201 and r.json["alias"] == "sin.alias", "sin alias se usa el usuario")
+r = adm.patch(f"/api/empresa/miembros/{coord}", json={"username": "coco.coord", "alias": "Coco.Coord"}, headers=H)
+ok(r.status_code == 200 and r.json["username"] == "coco.coord" and r.json["alias"] == "Coco.Coord", "editar usuario y alias")
+_, r = client("coco.coord", "secreto1"); ok(r.headers["Location"].endswith("/tablero"), "entra con el usuario nuevo")
+adm.patch(f"/api/empresa/miembros/{coord}", json={"username": "coco"}, headers=H)
+ok("username" not in adm.get("/api/tablero").json["members"][0], "el tablero no expone usuarios de acceso")
+
+# Bloqueo por intentos fallidos
+for _ in range(5):
+    app.test_client().post("/login", data={"username": "beto", "password": "incorrecta"})
+_, r = client("beto", "secreto1")
+ok("/login" in r.headers["Location"], "tras 5 contraseñas incorrectas el usuario queda bloqueado")
+from models import LoginFailure, db as _db  # noqa: E402
+with app.app_context():
+    _db.session.query(LoginFailure).delete(); _db.session.commit()
+_, r = client("beto", "secreto1"); ok(r.headers["Location"].endswith("/tablero"), "al pasar el bloqueo vuelve a entrar")
+ok(b'name="username"' in app.test_client().get("/login").data and b"keypad" not in app.test_client().get("/login").data, "acceso con usuario y contraseña")
+ok(b"Maxitareas" in app.test_client().get("/login").data, "nombre Maxitareas en el acceso")
 r = adm.patch(f"/api/empresa/miembros/{dir_}", json={"manager_id": ana}, headers=H)
 ok(r.status_code == 400 and "ciclo" in r.json["error"], "ciclo en jerarquía impedido")
 cp1 = adm.post("/api/empresa/preestablecidas", json={"title": "Llamar a cliente"}, headers=H).json["id"]
@@ -79,8 +100,23 @@ ok(r.status_code == 201 and r.json["count"] == 1, "compatibilidad: assigned_to +
 t1 = r.json["created"][0]["id"]
 r = G.post("/api/tareas", json={"assignees": [beto], "title": "Enviar propuesta a @diana", "depends_on": [t1]}, headers=H)
 t2 = r.json["created"][0]["id"]
-ok(r.json["created"][0]["blocked"] and r.json["created"][0]["mentions"][0]["username"] == "diana", "dependencia + @mención")
+ok(r.json["created"][0]["blocked"] and r.json["created"][0]["mentions"][0]["alias"] == "diana", "dependencia + @mención")
 ok(B.patch(f"/api/tareas/{t2}", json={"status": "en_proceso"}, headers=H).status_code == 409, "tarea bloqueada no inicia")
+
+# ---------------------------------------------------------------- nota de la persona asignada
+ok(G.patch(f"/api/tareas/{t2}", json={"note": "x"}, headers=H).status_code == 403, "solo la persona asignada escribe la nota")
+r = B.patch(f"/api/tareas/{t2}", json={"note": "Esperando la cotización de Ana"}, headers=H)
+ok(r.status_code == 200 and r.json["note"] == "Esperando la cotización de Ana" and r.json["note_by_name"] == "beto", "beto deja su nota")
+ok(next(t for t in G.get("/api/tablero").json["tasks"] if t["id"] == t2)["note"], "quien asignó ve la nota")
+ok(next(t for t in A.get("/api/tablero").json["tasks"] if t["id"] == t2)["note"] == "", "en tareas de contexto la nota no se muestra")
+
+# ---------------------------------------------------------------- quitar dependencia
+ok(G.patch(f"/api/tareas/{t1}", json={"depends_on": [t2]}, headers=H).status_code == 400, "no puede depender de una tarea posterior (sin ciclos)")
+ok(B.patch(f"/api/tareas/{t2}", json={"depends_on": []}, headers=H).status_code == 403, "la persona asignada no quita dependencias")
+r = G.patch(f"/api/tareas/{t2}", json={"depends_on": []}, headers=H)
+ok(r.status_code == 200 and not r.json["blocked"], "quien asignó quita la dependencia y la tarea se desbloquea")
+ok(B.patch(f"/api/tareas/{t2}", json={"status": "en_proceso"}, headers=H).status_code == 200, "ya puede iniciar")
+G.patch(f"/api/tareas/{t2}", json={"depends_on": [t1]}, headers=H)
 
 # ---------------------------------------------------------------- edición
 r = A.patch(f"/api/tareas/{t1}", json={"title": "Hackeo"}, headers=H)
@@ -95,11 +131,13 @@ ok(adm.patch(f"/api/tareas/{t1}", json={"assigned_to": ana}, headers=H).status_c
 
 # ---------------------------------------------------------------- procesos preestablecidos
 steps = [{"title": "Recibir solicitud"},
+         {"title": "Avisar a almacén", "requires_previous": False, "default_assignee_id": beto},
          {"title": "Cotizar", "default_assignee_id": ana},
          {"title": "Revisar crédito", "parallel": True, "default_assignee_id": beto},
          {"title": "Firmar contrato", "default_assignee_id": ger}]
 r = adm.post("/api/empresa/procesos", json={"name": "Alta de cliente", "steps": steps}, headers=H)
-ok(r.status_code == 201 and r.json["stages"] == 3 and r.json["steps"][2]["parallel"], "plantilla con 3 etapas (una en paralelo)")
+ok(r.status_code == 201 and r.json["stages"] == 4 and r.json["steps"][3]["parallel"], "plantilla con 4 etapas (una en paralelo)")
+ok(r.json["steps"][1]["requires_previous"] is False and r.json["steps"][0]["requires_previous"] is True, "paso que no espera al anterior")
 tpl = r.json
 ok(adm.post("/api/empresa/procesos", json={"name": "Vacío", "steps": []}, headers=H).status_code == 400, "plantilla sin pasos rechazada")
 ok(A.post("/api/empresa/procesos", json={"name": "x", "steps": steps}, headers=H).status_code == 403, "miembro no crea plantillas")
@@ -110,17 +148,23 @@ r = A.post("/api/procesos", json={"template_id": tpl["id"]}, headers=H)
 ok(r.status_code == 403, "ana no puede agregar un proceso con responsables fuera de su jerarquía")
 r = G.post("/api/procesos", json={"template_id": tpl["id"], "name": "Alta Grupo Norte",
            "assignees": {str(sid["Recibir solicitud"]): ger, str(sid["Firmar contrato"]): ger}, "depends_on": [t1]}, headers=H)
-ok(r.status_code == 201 and len(r.json["created"]) == 4, "gerente agrega el proceso: 4 tareas")
+ok(r.status_code == 201 and len(r.json["created"]) == 5, "gerente agrega el proceso: 5 tareas")
 proc = r.json["process"]
 by_title = {t["title"]: t for t in r.json["created"]}
 ok(by_title["Recibir solicitud"]["depends_on"] == [t1], "la primera etapa depende de lo elegido")
 ok(set(by_title["Firmar contrato"]["depends_on"]) == {by_title["Cotizar"]["id"], by_title["Revisar crédito"]["id"]}, "la etapa 3 espera a los dos pasos en paralelo")
-ok(by_title["Cotizar"]["depends_on"] == [by_title["Recibir solicitud"]["id"]], "etapas encadenadas")
+ok(by_title["Avisar a almacén"]["depends_on"] == [] and not by_title["Avisar a almacén"]["blocked"], "el paso sin dependencia inicia de inmediato")
+ok(by_title["Cotizar"]["depends_on"] == [by_title["Avisar a almacén"]["id"]], "la etapa siguiente sí espera")
+r = G.post("/api/procesos", json={"template_id": tpl["id"], "waits": {str(sid["Cotizar"]): False},
+           "assignees": {str(sid["Recibir solicitud"]): ger, str(sid["Firmar contrato"]): ger}}, headers=H)
+cot = next(t for t in r.json["created"] if t["title"] == "Cotizar")
+ok(cot["depends_on"] == [], "al agregar el proceso se puede quitar la espera de un paso")
+G.delete(f"/api/procesos/{r.json['process']['id']}", headers=H)
 
 # Visibilidad: beto participa en el proceso -> ve todos sus pasos (los ajenos como contexto)
 bb = B.get("/api/tablero").json
 proc_tasks = {t["id"]: t["context"] for t in bb["tasks"] if t["process_id"] == proc["id"]}
-ok(len(proc_tasks) == 4 and proc_tasks[by_title["Revisar crédito"]["id"]] is False and proc_tasks[by_title["Cotizar"]["id"]] is True,
+ok(len(proc_tasks) == 5 and proc_tasks[by_title["Revisar crédito"]["id"]] is False and proc_tasks[by_title["Cotizar"]["id"]] is True,
    "beto ve el proceso completo (lo ajeno como contexto)")
 ok(any(p["id"] == proc["id"] and not p["can_manage"] for p in bb["processes"]), "beto no administra el proceso")
 cb = C.get("/api/tablero").json
@@ -137,7 +181,7 @@ ok(G.patch(f"/api/procesos/{proc['id']}", json={"name": "Alta Grupo Norte S.A."}
 r = adm.put(f"/api/empresa/procesos/{tpl['id']}", json={"name": "Alta de cliente v2", "steps": steps[:2]}, headers=H)
 ok(r.status_code == 200 and len(r.json["steps"]) == 2, "editar plantilla")
 ok(adm.delete(f"/api/empresa/procesos/{tpl['id']}", headers=H).status_code == 200, "eliminar plantilla")
-ok(sum(1 for t in G.get("/api/tablero").json["tasks"] if t["process_id"] == proc["id"]) == 5, "el proceso agregado sigue en la línea de tiempo")
+ok(sum(1 for t in G.get("/api/tablero").json["tasks"] if t["process_id"] == proc["id"]) == 6, "el proceso agregado sigue en la línea de tiempo")
 
 # ---------------------------------------------------------------- PDF
 for who, c in [("empresa", adm), ("gerente", G), ("beto", B)]:
@@ -147,8 +191,27 @@ r = adm.get(f"/exportar.pdf?completadas=0&equipo={tv}&tz=Zona/Invalida")
 ok(r.status_code == 200 and r.data[:4] == b"%PDF", "PDF con filtros y zona horaria inválida")
 ok(app.test_client().get("/exportar.pdf").status_code == 302, "PDF requiere sesión")
 
+# ---------------------------------------------------------------- transferir pendientes (renuncia)
+nuevo = mk("Nora Nueva", "nora", team_id=tv, manager_id=ger)
+N, _ = client("nora", "secreto1")
+pend = {t["id"]: t["status"] for t in adm.get("/api/tablero").json["tasks"] if t["assigned_to_id"] == beto}
+done_before = [i for i, st in pend.items() if st == "completada"]
+B.patch(f"/api/tareas/{t2}", json={"status": "en_proceso"}, headers=H) if not next(t for t in B.get("/api/tablero").json["tasks"] if t["id"] == t2)["blocked"] else None
+ok(G.post(f"/api/empresa/miembros/{beto}/transferir", json={"to": nuevo}, headers=H).status_code == 403, "un miembro no puede transferir")
+ok(adm.post(f"/api/empresa/miembros/{beto}/transferir", json={"to": beto}, headers=H).status_code == 400, "no se transfiere a la misma persona")
+cnt = next(x for x in adm.get("/api/empresa/miembros").json if x["id"] == beto)["pending"]
+r = adm.post(f"/api/empresa/miembros/{beto}/transferir", json={"to": nuevo, "deactivate": True}, headers=H)
+ok(r.status_code == 200 and r.json["moved"] == cnt and cnt > 0 and r.json["deactivated"], f"se transfieren las {cnt} pendientes de beto y se le quita el acceso")
+after = {t["id"]: t for t in adm.get("/api/tablero").json["tasks"]}
+ok(all(after[i]["assigned_to_id"] == nuevo for i, st in pend.items() if st != "completada"), "las pendientes ahora son de nora")
+ok(all(after[i]["status"] != "en_proceso" for i, st in pend.items() if st != "completada"), "las que estaban en proceso regresan a pendiente")
+ok(all(after[i]["assigned_to_id"] == beto for i in done_before), "las completadas se quedan con beto (historial)")
+ok(B.get("/api/tablero").status_code == 401, "beto ya no tiene acceso")
+ok(len([t for t in N.get("/api/tablero").json["tasks"] if t["assigned_to_id"] == nuevo and not t["context"]]) == cnt, "nora ve sus nuevas tareas")
+ok(next(x for x in adm.get("/api/empresa/miembros").json if x["id"] == beto)["pending"] == 0, "beto queda sin pendientes")
+
 # ---------------------------------------------------------------- borrar proceso y revocar
-ok(B.delete(f"/api/procesos/{proc['id']}", headers=H).status_code == 403, "beto no borra el proceso")
+ok(N.delete(f"/api/procesos/{proc['id']}", headers=H).status_code == 403, "quien no lo agregó no borra el proceso")
 ok(G.delete(f"/api/procesos/{proc['id']}", headers=H).status_code == 200, "gerente borra el proceso")
 ok(not any(t["process_id"] == proc["id"] for t in adm.get("/api/tablero").json["tasks"]), "sus tareas se eliminaron")
 m.patch(f"/api/maestra/empresas/{cid}", json={"active": False}, headers=H)

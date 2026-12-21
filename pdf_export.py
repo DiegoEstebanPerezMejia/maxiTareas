@@ -300,7 +300,7 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
     except Exception:  # zona horaria inválida
         tz = ZoneInfo("America/Mexico_City")
     now = datetime.now(timezone.utc)
-    names = {mid: m.name for mid, m in members_by_id.items()}
+    names = {mid: m.display for mid, m in members_by_id.items()}
 
     base = ParagraphStyle("base", fontName="Helvetica", fontSize=8.5, leading=11, textColor=TEXT)
     small = ParagraphStyle("small", parent=base, fontSize=7.5, leading=9.5, textColor=MUTED)
@@ -321,7 +321,7 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
 
     listed = [t for t, _ in own if in_scope(t) and (include_done or t.status != "completada")]
 
-    story = [Paragraph(f"Reporte de tareas - {para_text(company.name)}", h1)]
+    story = [Paragraph(f"Maxitareas - Reporte de tareas - {para_text(company.name)}", h1)]
     scope = "todas las tareas de la empresa" if is_admin else "solo tareas donde participa o lo mencionan"
     filters = [f"Vista de: <b>{para_text(viewer_name)}</b> ({scope})",
                f"Generado: {fmt_dt(now, tz)}"]
@@ -378,7 +378,7 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
         if proc is not None:
             if proc.template and proc.template.name != proc.name:
                 meta.append(f"plantilla: {para_text(proc.template.name)}")
-            meta.append(f"agregado por {para_text(proc.created_by.name if proc.created_by else company.name)}")
+            meta.append(f"agregado por {para_text(proc.created_by.display if proc.created_by else company.name)}")
         meta.append(fmt_date(g["first"], tz))
         meta.append(f"{done} de {len(items)} en \"{para_text(statuses['completada']['label'])}\" ({round(100 * done / len(items))} %)")
         header = [Paragraph(para_text(g["name"]), h3), Paragraph(" - ".join(meta), small),
@@ -407,6 +407,10 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
             title = f"<b>{para_text(t.title)}</b>"
             if t.description:
                 title += f"<br/><font size=7 color='#6b7385'>{para_text(t.description[:400])}</font>"
+            if t.note:
+                author = t.note_by.display if t.note_by else names.get(t.assigned_to_id, "")
+                title += (f"<br/><font size=7 color='#2249c7'><b>Nota de {para_text(author)}:</b> "
+                          f"{para_text(t.note[:600])}</font>")
             proc = processes_by_id.get(t.process_id)
             state = para_text(st["label"]) + ("<br/><font size=6.5>Bloqueada</font>" if t.blocked else "")
             data.append([
@@ -414,7 +418,7 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
                 Paragraph(fmt_dt(t.created_at, tz), cell),
                 Paragraph(title, cell),
                 Paragraph(para_text(names.get(t.assigned_to_id, "")), cell),
-                Paragraph(para_text(t.created_by.name if t.created_by else company.name), cell),
+                Paragraph(para_text(t.created_by.display if t.created_by else company.name), cell),
                 Paragraph(para_text(proc.name) if proc else "-", cell),
                 Paragraph(", ".join(f"#{d.id}" for d in t.depends_on) or "-", cell),
                 Paragraph(state, cell_b),
@@ -441,14 +445,14 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
         c.drawString(MARGIN_X, PAGE_H - 28, plain(company.name))
         c.setFont("Helvetica", 8)
         c.setFillColor(MUTED)
-        c.drawRightString(PAGE_W - MARGIN_X, PAGE_H - 28, f"Reporte de tareas - {fmt_dt(now, tz)}")
+        c.drawRightString(PAGE_W - MARGIN_X, PAGE_H - 28, f"Maxitareas - Reporte de tareas - {fmt_dt(now, tz)}")
         c.setStrokeColor(BORDER)
         c.line(MARGIN_X, PAGE_H - 34, PAGE_W - MARGIN_X, PAGE_H - 34)
         c.drawCentredString(PAGE_W / 2, 20, f"Página {doc.page}")
         c.restoreState()
 
     buf = BytesIO()
-    doc = BaseDocTemplate(buf, pagesize=(PAGE_W, PAGE_H), title=plain(f"Tareas - {company.name}"),
+    doc = BaseDocTemplate(buf, pagesize=(PAGE_W, PAGE_H), title=plain(f"Maxitareas - {company.name}"),
                           author=plain(viewer_name), leftMargin=MARGIN_X, rightMargin=MARGIN_X,
                           topMargin=MARGIN_TOP, bottomMargin=MARGIN_BOTTOM)
     frame = Frame(MARGIN_X, MARGIN_BOTTOM, FRAME_W, PAGE_H - MARGIN_TOP - MARGIN_BOTTOM, id="f",

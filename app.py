@@ -1,6 +1,6 @@
 """Sistema de administración de tareas multiempresa.
 
-Niveles de acceso (todos entran por la misma pantalla, en un solo paso):
+Maxitareas. Niveles de acceso (todos entran por la misma pantalla, en un solo paso):
   1. Cuenta maestra  -> da o quita acceso a empresas (y por ende a sus miembros).
   2. Cuenta empresa  -> asocia a sus miembros, arma equipos, la jerarquía (quién asigna a quién),
                         procesos preestablecidos y los nombres/colores de los estados.
@@ -21,13 +21,19 @@ from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_t
 from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from models import (HEX_COLOR, STATUSES, Company, Member, PresetTask, Process, ProcessTemplate,
+from models import (HEX_COLOR, STATUSES, Company, LoginFailure, Member,
+                    PresetTask, Process, ProcessTemplate,
                     ProcessTemplateStep, Task, Team, db, iso, migrate, utcnow)
 from pdf_export import build_pdf
 
 MENTION_RE = re.compile(r"@([\w.\-]+)")
 MAX_BATCH = 100          # tareas máximas creadas en una sola asignación
 MAX_TEMPLATE_STEPS = 50
+APP_NAME = "Maxitareas"
+ALIAS_RE = re.compile(r"[\w.\-]{2,30}")
+# Bloqueo por intentos fallidos: (intentos permitidos, minutos de bloqueo).
+LOCK_RULES = {"ip": (30, 15), "user": (5, 15)}
+USERNAME_RE = re.compile(r"[a-z0-9._\-]{2,80}")
 DEFAULT_TZ = os.environ.get("DEFAULT_TIMEZONE", "America/Mexico_City")
 
 
@@ -67,6 +73,11 @@ def create_app() -> Flask:
         migrate()
 
     register_routes(app)
+
+    @app.context_processor
+    def inject_app_name():
+        return {"app_name": APP_NAME}
+
     return app
 
 
@@ -174,6 +185,69 @@ def company_members(company_id: int):
     return Member.query.filter_by(company_id=company_id).order_by(Member.name).all()
 
 
+def as_aware(dt):
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def is_locked(keys) -> bool:
+    now = utcnow()
+    for key in keys:
+        row = db.session.get(LoginFailure, key)
+        if row and row.locked_until and as_aware(row.locked_until) > now:
+            return True
+    return False
+
+
+def register_failure(keys) -> None:
+    now = utcnow()
+    for key in keys:
+        limit, minutes = LOCK_RULES[key.split(":", 1)[0]]
+        row = db.session.get(LoginFailure, key)
+        if row is None:
+            row = LoginFailure(key=key, count=0, first_at=now)
+            db.session.add(row)
+        elif as_aware(row.first_at) < now - timedelta(minutes=minutes):
+            row.count, row.first_at, row.locked_until = 0, now, None
+        row.count += 1
+        if row.count >= limit:
+            row.locked_until = now + timedelta(minutes=minutes)
+    db.session.commit()
+
+
+def clear_failures(keys) -> None:
+    for key in keys:
+        row = db.session.get(LoginFailure, key)
+        if row:
+            db.session.delete(row)
+    db.session.commit()
+
+
+def validate_password(raw) -> str:
+    password = str(raw or "")
+    if len(password) < 6:
+        abort(400, "La contraseña debe tener al menos 6 caracteres.")
+    return password
+
+
+def validate_username(raw, exclude_member_id=None) -> str:
+    username = str(raw or "").strip().lower()
+    if not USERNAME_RE.fullmatch(username):
+        abort(400, "El usuario debe tener de 2 a 80 caracteres: letras, números, punto, guion o guion bajo.")
+    if username_taken(username, exclude_member_id=exclude_member_id):
+        abort(400, "Ese usuario ya está en uso. Prueba con otro (p. ej. nombre.empresa).")
+    return username
+
+
+def validate_alias(raw, company_id, exclude_member_id=None) -> str:
+    alias = str(raw or "").strip().lstrip("@")
+    if not ALIAS_RE.fullmatch(alias):
+        abort(400, "El alias debe tener de 2 a 30 caracteres, sin espacios (letras, números, punto o guion).")
+    for m in Member.query.filter_by(company_id=company_id).all():
+        if m.id != exclude_member_id and (m.alias or m.username or "").lower() == alias.lower():
+            abort(400, f"El alias @{alias} ya lo usa {m.name}.")
+    return alias
+
+
 # ---- jerarquía
 
 def children_map(members):
@@ -252,6 +326,9 @@ def serialize_task(task, company, context: bool):
     if context:  # de las tareas ajenas solo se muestra lo necesario para entender el proceso
         data["description"] = ""
         data["mentions"] = []
+        data["note"] = ""
+        data["note_by_name"] = None
+        data["note_updated_at"] = None
     return data
 
 
@@ -266,7 +343,7 @@ def serialize_process(process, company):
         "template_id": process.template_id,
         "template_name": process.template.name if process.template else None,
         "created_by_id": process.created_by_id,
-        "created_by_name": process.created_by.name if process.created_by else company.name,
+        "created_by_name": process.created_by.display if process.created_by else company.name,
         "created_at": iso(process.created_at),
         "can_manage": can_manage_process(process),
     }
@@ -274,7 +351,8 @@ def serialize_process(process, company):
 
 def resolve_mentions(members, ids, texts):
     by_id = {m.id: m for m in members}
-    by_username = {m.username: m for m in members}
+    by_username = {m.username.lower(): m for m in members}
+    by_username.update({m.alias.lower(): m for m in members if m.alias})
     chosen = set(int_list(ids or []))
     for txt in texts:
         for name in MENTION_RE.findall(txt or ""):
@@ -380,9 +458,14 @@ def register_routes(app: Flask) -> None:
         if request.method == "POST":
             username = clean(request.form.get("username"), 80).lower()
             password = request.form.get("password") or ""
+            keys = [f"ip:{request.remote_addr or '?'}", f"user:{username}"]
+            if is_locked(keys):
+                flash("Demasiados intentos fallidos. Espera 15 minutos e inténtalo de nuevo.", "error")
+                return redirect(url_for("login"))
 
             company = Company.query.filter_by(username=username).first()
             if company and company.check_password(password):
+                clear_failures(keys[1:])
                 if not company.active:
                     flash("Esta empresa no tiene acceso activo. Contacta al administrador.", "error")
                     return redirect(url_for("login"))
@@ -394,6 +477,7 @@ def register_routes(app: Flask) -> None:
 
             for member in Member.query.filter_by(username=username).all():
                 if member.check_password(password):
+                    clear_failures(keys[1:])
                     if not member.company.active:
                         flash("Tu empresa no tiene acceso activo. Contacta al administrador.", "error")
                     elif not member.active:
@@ -405,7 +489,9 @@ def register_routes(app: Flask) -> None:
                         session["member_id"] = member.id
                         return redirect(url_for("board"))
                     return redirect(url_for("login"))
+            register_failure(keys)
             flash("Usuario o contraseña incorrectos.", "error")
+            return redirect(url_for("login"))
         return render_template("login.html")
 
     @app.route("/tablero")
@@ -538,14 +624,17 @@ def register_routes(app: Flask) -> None:
     @app.patch("/api/tareas/<int:task_id>")
     @login_required
     def api_update_task(task_id):
-        """Cambiar estado (persona asignada) o editar nombre, detalles y responsable (quien asignó / empresa)."""
+        """Persona asignada: estado y nota. Quien asignó (o la empresa): nombre, detalles,
+        responsable y dependencias."""
         task = Task.query.filter_by(id=task_id, company_id=g.company.id).first_or_404()
         data = payload()
-        editing = {"title", "description", "assigned_to"} & data.keys()
+        editing = {"title", "description", "assigned_to", "depends_on"} & data.keys()
         statuses = g.company.statuses()
 
         if editing and not (g.is_admin or (g.member and task.created_by_id == g.member.id)):
             abort(403, "Solo quien asignó la tarea (o la empresa) puede editarla.")
+        if "note" in data and (not g.member or task.assigned_to_id != g.member.id):
+            abort(403, "Solo la persona asignada puede escribir la nota de la tarea.")
         if "status" in data:
             if not g.member or task.assigned_to_id != g.member.id:
                 abort(403, "Solo la persona asignada puede cambiar el estado.")
@@ -570,6 +659,17 @@ def register_routes(app: Flask) -> None:
                 task.assigned_to_id = new_id
                 if task.status == "en_proceso":  # la nueva persona aún no la empieza
                     task.status = "pendiente"
+        if "depends_on" in data:
+            dep_ids = int_list(data["depends_on"] or [])
+            # Solo tareas asignadas antes que esta: así nunca se forman ciclos.
+            if any(d >= task.id for d in dep_ids):
+                abort(400, "Una tarea solo puede depender de tareas asignadas antes que ella.")
+            task.depends_on = resolve_dependencies(g.company, dep_ids)
+        if "note" in data:
+            note = clean(data["note"], 4000)
+            task.note = note or None
+            task.note_by_id = g.member.id if note else None
+            task.note_updated_at = utcnow() if note else None
         if "status" in data:
             task.status = data["status"]
             task.completed_at = utcnow() if data["status"] == "completada" else None
@@ -618,6 +718,7 @@ def register_routes(app: Flask) -> None:
 
         mentions = resolve_mentions(members, data.get("mentions"), [])
         deps = resolve_dependencies(company, data.get("depends_on"))
+        waits = data.get("waits") if isinstance(data.get("waits"), dict) else {}
         process = Process(company_id=company.id, template_id=template.id,
                           name=clean(data.get("name"), 150) or template.name,
                           created_by_id=g.member.id if g.member else None)
@@ -631,7 +732,9 @@ def register_routes(app: Flask) -> None:
                 task = Task(company_id=company.id, title=step.title, description=step.description or "",
                             assigned_to_id=step_assignee[step.id], process=process,
                             created_by_id=g.member.id if g.member else None)
-                task.depends_on = list(previous)
+                override = waits.get(str(step.id), waits.get(step.id))
+                requires = step.requires_previous if override is None else bool(override)
+                task.depends_on = list(previous) if requires else []  # paso sin dependencia: inicia ya
                 task.mentions = list(mentions)
                 db.session.add(task)
                 current.append(task)
@@ -681,7 +784,7 @@ def register_routes(app: Flask) -> None:
         tz_name = request.args.get("tz") or DEFAULT_TZ
         pdf = build_pdf(
             company=company,
-            viewer_name=g.member.name if g.member else f"Cuenta de empresa ({company.name})",
+            viewer_name=g.member.display if g.member else f"Cuenta de empresa ({company.name})",
             is_admin=g.is_admin,
             visible=visible,
             processes_by_id={p.id: p for p in processes},
@@ -696,16 +799,20 @@ def register_routes(app: Flask) -> None:
             today = datetime.now(ZoneInfo(tz_name)).date().isoformat()
         except Exception:
             today = datetime.now(timezone.utc).date().isoformat()
-        filename = f"tareas-{slugify(company.name)}-{today}.pdf"
+        filename = f"maxitareas-{slugify(company.name)}-{today}.pdf"
         return Response(pdf, mimetype="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     # ---------------------------------------------------------------- API: admin empresa
     def member_payload(company):
         members = company_members(company.id)
+        pending = dict(db.session.query(Task.assigned_to_id, db.func.count(Task.id))
+                       .filter(Task.company_id == company.id, Task.status != "completada")
+                       .group_by(Task.assigned_to_id).all())
         out = []
         for m in members:
-            d = m.to_dict()
+            d = m.to_dict(include_login=True)
+            d["pending"] = pending.get(m.id, 0)
             d["can_assign_to"] = sorted(assignable_ids(m, company, members) - {m.id})
             out.append(d)
         return out
@@ -742,22 +849,17 @@ def register_routes(app: Flask) -> None:
     def api_create_member():
         data = payload()
         name = clean(data.get("name"), 120)
-        username = clean(data.get("username"), 80).lower()
-        password = str(data.get("password") or "")
-        if not name or not username:
-            abort(400, "Nombre y usuario son obligatorios.")
-        if not re.fullmatch(r"[a-z0-9._\-]+", username):
-            abort(400, "El usuario solo puede tener letras, números, punto, guion y guion bajo.")
-        if len(password) < 6:
-            abort(400, "La contraseña debe tener al menos 6 caracteres.")
-        if username_taken(username):
-            abort(400, "Ese usuario ya está en uso. Prueba con otro (p. ej. nombre.empresa).")
-        member = Member(company_id=g.company.id, name=name, username=username)
+        if not name:
+            abort(400, "Escribe el nombre completo.")
+        username = validate_username(data.get("username"))
+        alias = validate_alias(data.get("alias") or username, g.company.id)
+        password = validate_password(data.get("password"))
+        member = Member(company_id=g.company.id, name=name, alias=alias, username=username)
         member.set_password(password)
         apply_org_fields(member, data)
         db.session.add(member)
         db.session.commit()
-        return jsonify(member.to_dict()), 201
+        return jsonify(member.to_dict(include_login=True)), 201
 
     def apply_org_fields(member, data):
         """Equipo, jefe directo y permiso global, con validaciones de jerarquía."""
@@ -798,13 +900,44 @@ def register_routes(app: Flask) -> None:
             member.active = bool(data["active"])
         if "name" in data and clean(data["name"], 120):
             member.name = clean(data["name"], 120)
+        if "alias" in data:
+            member.alias = validate_alias(data["alias"], g.company.id, exclude_member_id=member.id)
+        if "username" in data:
+            member.username = validate_username(data["username"], exclude_member_id=member.id)
         if data.get("password"):
-            if len(str(data["password"])) < 6:
-                abort(400, "La contraseña debe tener al menos 6 caracteres.")
-            member.set_password(str(data["password"]))
+            member.set_password(validate_password(data["password"]))
         apply_org_fields(member, data)
         db.session.commit()
-        return jsonify(member.to_dict())
+        return jsonify(member.to_dict(include_login=True))
+
+    @app.post("/api/empresa/miembros/<int:member_id>/transferir")
+    @company_admin_required
+    def api_transfer_member_tasks(member_id):
+        """Pasa todas las tareas pendientes (y en proceso) de un miembro a otro, p. ej. si renuncia."""
+        source = Member.query.filter_by(id=member_id, company_id=g.company.id).first_or_404()
+        data = payload()
+        target = Member.query.filter_by(id=to_int(data.get("to")), company_id=g.company.id).first()
+        if target is None or not target.active:
+            abort(400, "Elige a un miembro activo que recibirá las tareas.")
+        if target.id == source.id:
+            abort(400, "Elige a otra persona.")
+        tasks = Task.query.filter(Task.company_id == g.company.id, Task.assigned_to_id == source.id,
+                                  Task.status != "completada").all()
+        for task in tasks:
+            task.assigned_to_id = target.id
+            if task.status == "en_proceso":  # la nueva persona aún no la empieza
+                task.status = "pendiente"
+        # Los procesos preestablecidos que lo sugerían como responsable ahora sugieren a la nueva persona.
+        steps = (ProcessTemplateStep.query.join(ProcessTemplate)
+                 .filter(ProcessTemplate.company_id == g.company.id,
+                         ProcessTemplateStep.default_assignee_id == source.id).all())
+        for step in steps:
+            step.default_assignee_id = target.id
+        if data.get("deactivate"):
+            source.active = False
+        db.session.commit()
+        return jsonify(moved=len(tasks), template_steps=len(steps), deactivated=not source.active,
+                       source=source.display, target=target.display)
 
     @app.get("/api/empresa/equipos")
     @company_admin_required
@@ -879,9 +1012,10 @@ def register_routes(app: Flask) -> None:
             assignee = to_int(raw.get("default_assignee_id")) or None
             if assignee and assignee not in member_ids:
                 abort(400, f"El responsable del paso {i + 1} no existe.")
+            requires = True if i == 0 else bool(raw.get("requires_previous", True))
             parsed.append(ProcessTemplateStep(position=i, stage=stage, title=title,
                                               description=clean(raw.get("description"), 2000),
-                                              default_assignee_id=assignee))
+                                              default_assignee_id=assignee, requires_previous=requires))
         template.name = name
         template.description = clean(data.get("description"), 2000)
         template.steps.clear()
