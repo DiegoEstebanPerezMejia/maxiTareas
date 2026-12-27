@@ -21,6 +21,7 @@ MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = 36, 50, 40
 FRAME_W = PAGE_W - 2 * MARGIN_X
 
 BOX_W, BOX_H, COL_GAP, VGAP, CONT_W = 150, 56, 24, 8, 18
+OUTLINED = ("revision", "correccion")
 MAX_STACK = 8  # pasos en paralelo que se dibujan por etapa antes de resumir con "+N"
 
 MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
@@ -230,10 +231,11 @@ class FlowRow(Flowable):
     def _box(self, c, x, y, node):
         task, ctx = node["task"], node["context"]
         st = self.statuses[task.status]
-        color = "#9aa1b2" if ctx else st["color"]
-        c.setFillColor(colors.HexColor("#f4f5f8") if ctx else tint(color, 0.12))
-        c.setStrokeColor(tint(color, 0.55))
-        c.setLineWidth(0.8)
+        color = "#9aa1b2" if ctx else self.statuses[task.look]["color"]
+        outlined = not ctx and task.look in OUTLINED  # contorno de color y fondo blanco
+        c.setFillColor(colors.HexColor("#f4f5f8") if ctx else colors.white if outlined else tint(color, 0.12))
+        c.setStrokeColor(hex_color(color) if outlined else tint(color, 0.55))
+        c.setLineWidth(1.5 if outlined else 0.8)
         if task.blocked and not ctx:
             c.setDash(3, 2)
         c.roundRect(x, y, BOX_W, BOX_H, 4, stroke=1, fill=1)
@@ -244,7 +246,7 @@ class FlowRow(Flowable):
         # Línea 1: número, estado, bloqueo/contexto
         c.setFillColor(hex_color(color))
         c.circle(x + 11, y + BOX_H - 10, 2.6, stroke=0, fill=1)
-        extra = " - contexto" if ctx else (" - Bloqueada" if task.blocked else "")
+        extra = " - contexto" if ctx else " - Nota modificada" if task.note_changed else " - Bloqueada" if task.blocked else ""
         c.setFillColor(MUTED)
         c.setFont("Helvetica-Bold", 6.8)
         c.drawString(x + 17, y + BOX_H - 12.3, fit(f"#{task.id}  {st['label']}{extra}", "Helvetica-Bold", 6.8, BOX_W - 24))
@@ -340,7 +342,7 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
              ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
              ("LEFTPADDING", (0, 0), (-1, -1), 8)]
     for i, k in enumerate(statuses):
-        style += [("BACKGROUND", (i, 0), (i, 0), tint(statuses[k]["color"], 0.14)),
+        style += [("BACKGROUND", (i, 0), (i, 0), colors.white if k in OUTLINED else tint(statuses[k]["color"], 0.14)),
                   ("LINEBEFORE", (i, 0), (i, 0), 3, hex_color(statuses[k]["color"]))]
     summary.setStyle(TableStyle(style))
     summary.hAlign = "LEFT"
@@ -411,8 +413,15 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
                 author = t.note_by.display if t.note_by else names.get(t.assigned_to_id, "")
                 title += (f"<br/><font size=7 color='#2249c7'><b>Nota de {para_text(author)}:</b> "
                           f"{para_text(t.note[:600])}</font>")
+            last = t.reviews[-1] if t.reviews else None
+            if last and last.kind == "devuelta" and last.comment:
+                title += (f"<br/><font size=7 color='#a04e00'><b>Corrección de "
+                          f"{para_text(last.by.display if last.by else company.name)}:</b> "
+                          f"{para_text(last.comment[:600])}</font>")
             proc = processes_by_id.get(t.process_id)
             state = para_text(st["label"]) + ("<br/><font size=6.5>Bloqueada</font>" if t.blocked else "")
+            if t.note_changed:
+                state += "<br/><font size=6.5>Nota modificada</font>"
             data.append([
                 Paragraph(str(t.id), cell),
                 Paragraph(fmt_dt(t.created_at, tz), cell),
@@ -423,8 +432,9 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
                 Paragraph(", ".join(f"#{d.id}" for d in t.depends_on) or "-", cell),
                 Paragraph(state, cell_b),
             ])
-            row_styles += [("BACKGROUND", (7, i), (7, i), tint(st["color"], 0.16)),
-                           ("LINEBEFORE", (7, i), (7, i), 3, hex_color(st["color"]))]
+            look = statuses[t.look]["color"]
+            row_styles += [("BACKGROUND", (7, i), (7, i), colors.white if t.look in OUTLINED else tint(look, 0.16)),
+                           ("LINEBEFORE", (7, i), (7, i), 3, hex_color(look))]
             if i % 2 == 0:
                 row_styles.append(("BACKGROUND", (0, i), (6, i), colors.HexColor("#fafbfd")))
         table = Table(data, colWidths=[30, 78, 216, 92, 84, 90, 58, 72], repeatRows=1)

@@ -191,6 +191,53 @@ r = adm.get(f"/exportar.pdf?completadas=0&equipo={tv}&tz=Zona/Invalida")
 ok(r.status_code == 200 and r.data[:4] == b"%PDF", "PDF con filtros y zona horaria inválida")
 ok(app.test_client().get("/exportar.pdf").status_code == 302, "PDF requiere sesión")
 
+# ---------------------------------------------------------------- revisión
+rv = G.post("/api/tareas", json={"assignees": [ana], "title": "Informe"}, headers=H).json["created"][0]["id"]
+nx = G.post("/api/tareas", json={"assignees": [ana], "title": "Publicar", "depends_on": [rv]}, headers=H).json["created"][0]["id"]
+
+
+def put(c, tid, **body):
+    return c.patch(f"/api/tareas/{tid}", json=body, headers=H)
+
+
+def review(c, tid, approved, comment=""):
+    return c.post(f"/api/tareas/{tid}/revision", json={"approved": approved, "comment": comment}, headers=H)
+
+
+def see(c, tid):
+    return next(t for t in c.get("/api/tablero").json["tasks"] if t["id"] == tid)
+
+
+ok(review(G, rv, True).status_code == 409, "no se aprueba lo que no se ha enviado")
+r = put(A, rv, status="completada")
+ok(r.json["status"] == "revision" and not r.json["completed_at"], "completar deja la tarea pendiente a revisión")
+ok(put(A, nx, status="en_proceso").status_code == 409, "la tarea siguiente espera la aprobación")
+ok(review(A, rv, True).status_code == 403 and see(G, rv)["can_review"] and not see(A, rv)["can_review"], "revisa quien asignó, no quien la hizo")
+r = review(G, rv, False, "Falta la gráfica")
+ok(r.json["status"] == "correccion" and r.json["reviews"][-1]["comment"] == "Falta la gráfica", "no pasó la revisión, con comentario")
+put(A, rv, status="completada")
+r = put(A, rv, note="Ya agregué la gráfica")
+ok(r.json["status"] == "revision" and r.json["note_changed"] and r.json["look"] == "correccion", "un cambio en la nota durante la revisión se marca en naranja")
+ok(not put(A, rv, note="Ya agregué la gráfica").json["reviews"][-1]["comment"], "guardar la misma nota no es un cambio")
+r = put(A, rv, status="completada")
+ok(not r.json["note_changed"] and [x["kind"] for x in r.json["reviews"]].count("enviada") == 3, "se puede enviar varias veces a revisión")
+r = review(G, rv, True)
+ok(r.json["status"] == "completada" and r.json["completed_at"], "aprobada: queda completada")
+ok(put(A, rv, status="pendiente").status_code == 409, "lo aprobado no lo reabre quien la hizo")
+ok(put(A, nx, status="en_proceso").status_code == 200, "al aprobar se desbloquea la siguiente")
+r = put(A, rv, note="Cambio posterior")
+ok(r.json["status"] == "completada" and r.json["look"] == "correccion", "cambiar la nota de algo aprobado también avisa")
+ok(review(adm, rv, True).json["look"] == "completada" and review(adm, rv, True).status_code == 409, "la empresa también revisa")
+ok(review(G, rv, False).json["status"] == "correccion", "quien asignó puede devolver algo ya aprobado")
+own = A.post("/api/tareas", json={"assignees": [ana], "title": "Mía"}, headers=H).json["created"][0]["id"]
+ok(put(A, own, status="completada").json["status"] == "completada", "lo que uno se asigna se completa sin revisión")
+ok(put(A, nx, status="correccion").status_code == 400, "nadie se pone el estado de corrección a mano")
+cfg = {k: v for k, v in adm.get("/api/empresa/config").json["statuses"].items()}
+cfg["revision"] = {"label": "Por revisar", "color": "#0011ff"}
+ok(adm.patch("/api/empresa/config", json={"statuses": cfg}, headers=H).json["statuses"]["revision"]["label"] == "Por revisar"
+   and G.patch("/api/empresa/config", json={"statuses": cfg}, headers=H).status_code == 403, "solo la cuenta de la empresa cambia nombres y colores")
+ok(adm.get("/exportar.pdf").data[:4] == b"%PDF", "PDF con tareas en revisión")
+
 # ---------------------------------------------------------------- transferir pendientes (renuncia)
 nuevo = mk("Nora Nueva", "nora", team_id=tv, manager_id=ger)
 N, _ = client("nora", "secreto1")

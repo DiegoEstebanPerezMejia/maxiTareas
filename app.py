@@ -1,15 +1,17 @@
-"""Sistema de administración de tareas multiempresa.
+"""Maxitareas: administración de tareas y pedidos multiempresa.
 
-Maxitareas. Niveles de acceso (todos entran por la misma pantalla, en un solo paso):
+Niveles de acceso:
   1. Cuenta maestra  -> da o quita acceso a empresas (y por ende a sus miembros).
   2. Cuenta empresa  -> asocia a sus miembros, arma equipos, la jerarquía (quién asigna a quién),
                         procesos preestablecidos y los nombres/colores de los estados.
   3. Miembro         -> ve solo las tareas y procesos donde participa (asignado, creador o mencionado).
+  4. Cliente         -> entra por /clientes/login y solo ve el apartado de pedidos (ver pedidos.py).
 """
 import hmac
 import json
 import os
 import re
+import sys
 import unicodedata
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -21,9 +23,10 @@ from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_t
 from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from models import (HEX_COLOR, STATUSES, Company, LoginFailure, Member,
+import pedidos
+from models import (HEX_COLOR, STATUSES, Company, Customer, LoginFailure, Member,
                     PresetTask, Process, ProcessTemplate,
-                    ProcessTemplateStep, Task, Team, db, iso, migrate, utcnow)
+                    ProcessTemplateStep, Task, TaskReview, Team, db, iso, migrate, utcnow)
 from pdf_export import build_pdf
 
 MENTION_RE = re.compile(r"@([\w.\-]+)")
@@ -62,17 +65,23 @@ def create_app() -> Flask:
         SQLALCHEMY_DATABASE_URI=normalize_db_url(os.environ.get("DATABASE_URL", "sqlite:///local.db")),
         # Neon suspende conexiones inactivas: pre_ping evita errores "connection closed".
         SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "pool_recycle": 280},
+        MAX_CONTENT_LENGTH=5 * 1024 * 1024,  # archivos CSV de hasta 5 MB
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=on_render or os.environ.get("COOKIE_SECURE") == "1",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     )
 
+    if app.config["SQLALCHEMY_DATABASE_URI"].startswith("postgresql+psycopg"):
+        # El pooler de Neon reparte conexiones por transacción: sin sentencias preparadas.
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"]["connect_args"] = {"prepare_threshold": None}
+
     db.init_app(app)
     with app.app_context():
         migrate()
 
     register_routes(app)
+    pedidos.register(app, sys.modules[__name__])
 
     @app.context_processor
     def inject_app_name():
@@ -164,9 +173,12 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-") or "empresa"
 
 
-def username_taken(username: str, exclude_member_id=None) -> bool:
-    """Los usuarios son únicos en todo el sistema (empresas y miembros) para entrar en un solo paso."""
+def username_taken(username: str, exclude_member_id=None, exclude_customer_id=None) -> bool:
+    """Los usuarios son únicos en todo el sistema (empresas, miembros y clientes)."""
     if Company.query.filter_by(username=username).first():
+        return True
+    customer = Customer.query.filter_by(username=username).first()
+    if customer and customer.id != exclude_customer_id:
         return True
     q = Member.query.filter_by(username=username)
     if exclude_member_id:
@@ -229,11 +241,11 @@ def validate_password(raw) -> str:
     return password
 
 
-def validate_username(raw, exclude_member_id=None) -> str:
+def validate_username(raw, exclude_member_id=None, exclude_customer_id=None) -> str:
     username = str(raw or "").strip().lower()
     if not USERNAME_RE.fullmatch(username):
         abort(400, "El usuario debe tener de 2 a 80 caracteres: letras, números, punto, guion o guion bajo.")
-    if username_taken(username, exclude_member_id=exclude_member_id):
+    if username_taken(username, exclude_member_id, exclude_customer_id):
         abort(400, "Ese usuario ya está en uso. Prueba con otro (p. ej. nombre.empresa).")
     return username
 
@@ -323,13 +335,22 @@ def visible_tasks(company, member):
 def serialize_task(task, company, context: bool):
     data = task.to_dict(company.name)
     data["context"] = context
+    data["can_review"] = not context and can_review(task)
     if context:  # de las tareas ajenas solo se muestra lo necesario para entender el proceso
         data["description"] = ""
         data["mentions"] = []
         data["note"] = ""
         data["note_by_name"] = None
         data["note_updated_at"] = None
+        data["note_changed"] = False
+        data["look"] = task.status
+        data["reviews"] = []
     return data
+
+
+def can_review(task) -> bool:
+    """Revisa quien asignó la tarea o la cuenta de la empresa."""
+    return g.is_admin or (g.member is not None and task.created_by_id == g.member.id)
 
 
 def can_manage_process(process) -> bool:
@@ -346,7 +367,48 @@ def serialize_process(process, company):
         "created_by_name": process.created_by.display if process.created_by else company.name,
         "created_at": iso(process.created_at),
         "can_manage": can_manage_process(process),
+        "show_in_timeline": process.show_in_timeline,
+        "order": {"id": process.order.id, "folio": process.order.folio,
+                  "customer": process.order.customer.name} if process.order else None,
     }
+
+
+def instantiate_process(company, template, step_assignee, name, *, created_by_id=None, deps=(),
+                        mentions=(), waits=None, show_in_timeline=True):
+    """Crea el proceso y sus tareas ligadas etapa por etapa. No hace commit."""
+    waits = waits or {}
+    process = Process(company_id=company.id, template_id=template.id, name=name,
+                      created_by_id=created_by_id, show_in_timeline=show_in_timeline)
+    db.session.add(process)
+    previous = list(deps)  # la primera etapa espera a las tareas elegidas en "Depende de"
+    created = []
+    for stage in sorted({s.stage for s in template.steps}):
+        current = []
+        for step in (s for s in template.steps if s.stage == stage):
+            task = Task(company_id=company.id, title=step.title, description=step.description or "",
+                        assigned_to_id=step_assignee[step.id], process=process,
+                        created_by_id=created_by_id)
+            override = waits.get(str(step.id), waits.get(step.id))
+            requires = step.requires_previous if override is None else bool(override)
+            task.depends_on = list(previous) if requires else []  # paso sin dependencia: inicia ya
+            task.mentions = list(mentions)
+            db.session.add(task)
+            current.append(task)
+        created += current
+        previous = current
+    return process, created
+
+
+def remove_process(process) -> None:
+    """Elimina el proceso con sus tareas. Si era de un pedido, este conserva su estado."""
+    if process.order:
+        order = process.order
+        if not order.cancelled_at:
+            order.status = order.current_status
+        order.process = None
+    for task in Task.query.filter_by(process_id=process.id).all():
+        db.session.delete(task)
+    db.session.delete(process)
 
 
 def resolve_mentions(members, ids, texts):
@@ -378,12 +440,12 @@ def inherited_process_id(deps):
     return pids.pop() if len(pids) == 1 else None
 
 
-def validate_statuses(raw) -> dict:
+def validate_statuses(raw, current) -> dict:
     if not isinstance(raw, dict):
         abort(400, "Formato de estados inválido.")
     out = {}
     for key in STATUSES:
-        item = raw.get(key)
+        item = raw.get(key, current[key])
         if not isinstance(item, dict):
             abort(400, "Faltan estados por configurar.")
         label = clean(item.get("label"), 30)
@@ -408,6 +470,7 @@ def register_routes(app: Flask) -> None:
         g.company = None
         g.member = None
         g.is_admin = False
+        g.customer = None
         if request.endpoint == "static":
             return None
 
@@ -425,6 +488,15 @@ def register_routes(app: Flask) -> None:
             return deny("El acceso de esta empresa fue desactivado. Contacta al administrador.")
         g.company = company
 
+        customer_id = session.get("customer_id")
+        if customer_id:
+            customer = db.session.get(Customer, customer_id)
+            if customer is None or not customer.active or customer.company_id != company.id:
+                reset_session()
+                return deny("Tu cuenta de cliente fue desactivada. Contacta a la empresa.", endpoint="customer_login")
+            g.customer = customer
+            return None
+
         mid = session.get("member_id")
         if mid:
             member = db.session.get(Member, mid)
@@ -440,14 +512,19 @@ def register_routes(app: Flask) -> None:
     @app.errorhandler(403)
     @app.errorhandler(404)
     @app.errorhandler(409)
+    @app.errorhandler(413)
     def handle_error(err):
         if is_api():
+            if err.code == 413:
+                return jsonify(error="El archivo es demasiado grande (máximo 5 MB)."), 413
             return jsonify(error=getattr(err, "description", "Error")), err.code
         return err
 
     # ---------------------------------------------------------------- páginas
     @app.route("/")
     def index():
+        if g.customer:
+            return redirect(url_for("customer_portal"))
         if g.member or g.is_admin:
             return redirect(url_for("board"))
         return redirect(url_for("login"))
@@ -497,17 +574,20 @@ def register_routes(app: Flask) -> None:
     @app.route("/tablero")
     @login_required
     def board():
-        return render_template("board.html", company=g.company, me=g.member, is_admin=g.is_admin)
+        return render_template("board.html", company=g.company, me=g.member, is_admin=g.is_admin,
+                               new_orders=pedidos.count_unattended(g.company) if g.is_admin else 0)
 
     @app.route("/empresa/admin")
     @company_admin_required
     def company_admin():
-        return render_template("company_admin.html", company=g.company)
+        return render_template("company_admin.html", company=g.company,
+                               new_orders=pedidos.count_unattended(g.company))
 
     @app.route("/salir")
     def logout():
+        target = "customer_login" if g.customer else "login"
         reset_session()
-        return redirect(url_for("login"))
+        return redirect(url_for(target))
 
     # ---------------------------------------------------------------- cuenta maestra
     @app.route("/maestra/login", methods=["GET", "POST"])
@@ -638,8 +718,10 @@ def register_routes(app: Flask) -> None:
         if "status" in data:
             if not g.member or task.assigned_to_id != g.member.id:
                 abort(403, "Solo la persona asignada puede cambiar el estado.")
-            if data["status"] not in STATUSES:
+            if data["status"] not in ("pendiente", "en_proceso", "revision", "completada"):
                 abort(400, "Estado inválido.")
+            if task.status == "completada" and task.needs_review:
+                abort(409, "La tarea ya fue aprobada. Quien la asignó puede devolverla si hace falta un cambio.")
             if data["status"] != "pendiente" and task.blocked:
                 waiting = ", ".join(f"#{d.id} {d.title}" for d in task.depends_on if d.status != "completada")
                 abort(409, f"Esta tarea está bloqueada hasta que se complete: {waiting}.")
@@ -667,16 +749,51 @@ def register_routes(app: Flask) -> None:
             task.depends_on = resolve_dependencies(g.company, dep_ids)
         if "note" in data:
             note = clean(data["note"], 4000)
+            if note != (task.note or "") and task.needs_review and task.status in ("revision", "completada"):
+                task.note_changed = True
             task.note = note or None
             task.note_by_id = g.member.id if note else None
             task.note_updated_at = utcnow() if note else None
         if "status" in data:
-            task.status = data["status"]
-            task.completed_at = utcnow() if data["status"] == "completada" else None
+            status = data["status"]
+            if status in ("revision", "completada"):  # terminar = enviar a revisión, salvo en tareas propias
+                status = "revision" if task.needs_review else "completada"
+            if status == "revision" and (task.status != "revision" or task.note_changed):
+                task.reviews.append(TaskReview(kind="enviada", by_id=g.member.id))
+            task.status = status
+            task.note_changed = False
+            task.completed_at = utcnow() if status == "completada" else None
         db.session.commit()
         result = serialize_task(task, g.company, False)
         result["status_label"] = statuses[task.status]["label"]
         return jsonify(result)
+
+    @app.post("/api/tareas/<int:task_id>/revision")
+    @login_required
+    def api_review_task(task_id):
+        """Quien asignó la tarea (o la empresa) la aprueba o la devuelve para corregir."""
+        task = Task.query.filter_by(id=task_id, company_id=g.company.id).first_or_404()
+        if not can_review(task):
+            abort(403, "Solo quien asignó la tarea (o la empresa) puede revisarla.")
+        data = payload()
+        if not isinstance(data.get("approved"), bool):
+            abort(400, "Indica si la tarea pasó la revisión.")
+        if task.status not in ("revision", "completada"):
+            abort(409, "La tarea no está en revisión.")
+        if data["approved"]:
+            if task.status == "completada" and not task.note_changed:
+                abort(409, "La tarea ya estaba aprobada.")
+            task.status = "completada"
+            task.completed_at = task.completed_at or utcnow()
+        else:
+            task.status = "correccion"
+            task.completed_at = None
+        task.note_changed = False
+        task.reviews.append(TaskReview(kind="aprobada" if data["approved"] else "devuelta",
+                                       by_id=g.member.id if g.member else None,
+                                       comment=clean(data.get("comment"), 2000) or None))
+        db.session.commit()
+        return jsonify(serialize_task(task, g.company, False))
 
     @app.delete("/api/tareas/<int:task_id>")
     @login_required
@@ -719,27 +836,9 @@ def register_routes(app: Flask) -> None:
         mentions = resolve_mentions(members, data.get("mentions"), [])
         deps = resolve_dependencies(company, data.get("depends_on"))
         waits = data.get("waits") if isinstance(data.get("waits"), dict) else {}
-        process = Process(company_id=company.id, template_id=template.id,
-                          name=clean(data.get("name"), 150) or template.name,
-                          created_by_id=g.member.id if g.member else None)
-        db.session.add(process)
-
-        previous = list(deps)  # la primera etapa espera a las tareas elegidas en "Depende de"
-        created = []
-        for stage in sorted({s.stage for s in template.steps}):
-            current = []
-            for step in (s for s in template.steps if s.stage == stage):
-                task = Task(company_id=company.id, title=step.title, description=step.description or "",
-                            assigned_to_id=step_assignee[step.id], process=process,
-                            created_by_id=g.member.id if g.member else None)
-                override = waits.get(str(step.id), waits.get(step.id))
-                requires = step.requires_previous if override is None else bool(override)
-                task.depends_on = list(previous) if requires else []  # paso sin dependencia: inicia ya
-                task.mentions = list(mentions)
-                db.session.add(task)
-                current.append(task)
-            created += current
-            previous = current
+        process, created = instantiate_process(
+            company, template, step_assignee, clean(data.get("name"), 150) or template.name,
+            created_by_id=g.member.id if g.member else None, deps=deps, mentions=mentions, waits=waits)
         db.session.commit()
         return jsonify(process=serialize_process(process, company),
                        created=[serialize_task(t, company, False) for t in created]), 201
@@ -763,9 +862,7 @@ def register_routes(app: Flask) -> None:
         process = Process.query.filter_by(id=process_id, company_id=g.company.id).first_or_404()
         if not can_manage_process(process):
             abort(403, "Solo quien agregó el proceso (o la empresa) puede eliminarlo.")
-        for task in Task.query.filter_by(process_id=process.id).all():
-            db.session.delete(task)
-        db.session.delete(process)
+        remove_process(process)
         db.session.commit()
         return jsonify(ok=True)
 
@@ -835,7 +932,7 @@ def register_routes(app: Flask) -> None:
         if data.get("reset_statuses"):
             g.company.status_config = None
         elif "statuses" in data:
-            g.company.status_config = json.dumps(validate_statuses(data["statuses"]), ensure_ascii=False)
+            g.company.status_config = json.dumps(validate_statuses(data["statuses"], g.company.statuses()), ensure_ascii=False)
         db.session.commit()
         return jsonify(config_payload(g.company))
 
@@ -933,6 +1030,9 @@ def register_routes(app: Flask) -> None:
                          ProcessTemplateStep.default_assignee_id == source.id).all())
         for step in steps:
             step.default_assignee_id = target.id
+        cfg = g.company.order_settings()
+        if cfg["fallback_assignee_id"] == source.id:
+            g.company.order_config = json.dumps({**cfg, "fallback_assignee_id": target.id}, ensure_ascii=False)
         if data.get("deactivate"):
             source.active = False
         db.session.commit()
