@@ -67,15 +67,16 @@ function renderProcesses() {
   const looseTasks = singles.filter((t) => !t.context &&
     (!teamActive || rowIds.has(t.assigned_to_id)) && (showDone.checked || t.status !== "completada"));
 
-  processEl.replaceChildren();
+  const list = el("div", { class: "proc-list" });
+  processEl.replaceChildren(list);
   if (!visibleGroups.length && !looseTasks.length) {
-    processEl.append(el("div", { class: "proc pad" },
+    list.append(el("div", { class: "proc pad" },
       el("p", { class: "muted", text: "No hay procesos para mostrar. Agrega un proceso preestablecido o liga tareas con “→ Siguiente paso”." })));
     return;
   }
-  for (const g of visibleGroups) processEl.append(processSection(g));
+  for (const g of visibleGroups) list.append(processSection(g));
   if (looseTasks.length) {
-    processEl.append(el("section", { class: "proc", "data-key": "loose" },
+    list.append(el("section", { class: "proc", "data-key": "loose" },
       el("header", { class: "proc-head" },
         el("div", { class: "proc-title" }, el("span", { class: "tag", text: "Sin proceso" }),
           el("h3", { text: "Tareas sueltas" }),
@@ -106,10 +107,14 @@ function processSection(g) {
   meta.push(new Date(g.first).toLocaleDateString("es-MX", { day: "numeric", month: "short", year: "numeric" }));
 
   const actions = el("div", { class: "proc-actions" });
+  const order = g.process && g.process.order;
+  // El pedido lo abre la empresa o quien participa con una tarea propia.
+  if (order && g.items.some((t) => !t.context))
+    actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Ver los productos y cantidades del pedido", onclick: () => openOrder(order.id) }, `Ver pedido #${order.folio}`));
   if (g.process && g.process.can_manage) {
     actions.append(
-      el("button", { class: "btn btn-small btn-ghost", onclick: () => renameProcess(g.process) }, "Renombrar"),
-      el("button", { class: "btn btn-small btn-link", onclick: () => deleteProcess(g.process, g.items.length) }, "Eliminar"));
+      el("button", { class: "btn btn-small btn-ghost", title: "Cambiar el nombre de este proceso", onclick: () => renameProcess(g.process) }, "Renombrar"),
+      el("button", { class: "btn btn-small btn-link", title: "Borrar el proceso y todas sus tareas", onclick: () => deleteProcess(g.process, g.items.length) }, "Eliminar"));
   }
 
   const flow = el("div", { class: "proc-flow", "data-links": g.key },
@@ -124,6 +129,7 @@ function processSection(g) {
     el("header", { class: "proc-head" },
       el("div", { class: "proc-title" },
         el("span", { class: "tag", text: g.kind === "process" ? "Proceso" : "Cadena" }),
+        g.process && !g.process.show_in_timeline ? el("span", { class: "tag", text: "Fuera de la línea de tiempo" }) : null,
         el("h3", { text: g.name }),
         el("div", { class: "muted small", text: meta.join(" · ") })),
       progressBlock(g.items),
@@ -138,9 +144,10 @@ function progressBlock(items) {
   return el("div", { class: "proc-progress" },
     el("div", { class: "bar", title: `${done} de ${n} en “${statusLabel("completada")}”` },
       el("span", { class: "seg-completada", style: `width:${(100 * done) / n}%` }),
+      el("span", { class: "seg-revision", style: `width:${(100 * count("revision")) / n}%` }),
       el("span", { class: "seg-en_proceso", style: `width:${(100 * doing) / n}%` })),
     el("div", { class: "counts" },
-      ...STATUS_KEYS.map((k) => el("span", { title: statusLabel(k) }, el("i", { class: `dot dot-${k}` }), `${count(k)} ${statusLabel(k)}`)),
+      ...STATUS_KEYS.filter((k) => !["revision", "correccion"].includes(k) || count(k)).map((k) => el("span", { title: statusLabel(k) }, el("i", { class: `dot dot-${k}` }), `${count(k)} ${statusLabel(k)}`)),
       el("span", { class: "muted", text: `${Math.round((100 * done) / n)} %` })));
 }
 
@@ -148,27 +155,29 @@ function stepCard(t, groupIds) {
   const mine = t.assigned_to_id === meId();
   const external = t.depends_on.filter((d) => !groupIds.has(d));
   const card = el("article", {
-    class: `step step-${t.status}` + (t.context ? " step-context" : "") + (t.blocked ? " step-blocked" : ""),
+    class: `step step-${t.look}` + (t.context ? " step-context" : "") + (t.blocked ? " step-blocked" : ""),
     "data-id": t.id,
   },
     el("div", { class: "step-top" },
       el("span", { class: "task-num", text: `#${t.id}` }),
       el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
+      changedTag(t),
       t.blocked ? el("span", { title: "Bloqueada: espera a tareas previas", text: "🔒" }) : null,
       t.context ? el("span", { class: "tag", text: "Contexto" }) : null),
     el("button", { class: "step-detail-btn", title: "Ver detalle de la tarea", onclick: () => openDetail(t) }, "Ver detalle"),
     el("button", { class: "step-title", title: "Ver en la línea de tiempo", onclick: () => focusTask(t.id) }, t.title),
     t.description ? el("p", { class: "step-desc clamp-3", text: t.description }) : null,
     notePreview(t, "step-note clamp-2"),
+    reviewPreview(t, "step-note"),
     el("div", { class: "step-who" }, el("span", { class: "avatar avatar-xs", text: initials(personName(t.assigned_to_id)) }),
       personName(t.assigned_to_id) + (mine ? " (tú)" : "")),
     el("div", { class: "step-meta", text: `Asignó ${t.created_by_name}` }),
     external.length ? el("div", { class: "step-ext", text: `Espera a ${external.map((d) => "#" + d).join(", ")} (fuera de este grupo)` }) : null,
   );
   if (!t.context) {
-    const actions = el("div", { class: "step-actions" });
+    const actions = el("div", { class: "step-actions" }, ...reviewButtons(t, "btn-xs"));
     if (mine) actions.append(...statusButtons(t, "btn-xs", true));
-    if (canEdit(t)) actions.append(el("button", { class: "btn btn-xs btn-ghost", title: "Editar", onclick: () => openEditDialog(t) }, "✎ Editar"));
+    if (canEdit(t)) actions.append(el("button", { class: "btn btn-xs btn-ghost", title: "Cambiar nombre, detalles, responsable o dependencias", onclick: () => openEditDialog(t) }, "✎ Editar"));
     if (actions.childNodes.length) card.append(actions);
   }
   return card;

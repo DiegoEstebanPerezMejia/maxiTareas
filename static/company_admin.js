@@ -31,7 +31,7 @@ function renderTeams() {
     const count = members.filter((m) => m.team_id === t.id).length;
     return el("li", {},
       el("div", {}, el("strong", { text: t.name }), el("span", { class: "muted", text: ` — ${count} miembro${count === 1 ? "" : "s"}` })),
-      el("button", { class: "btn btn-small btn-link", onclick: () => delTeam(t) }, "Eliminar"));
+      el("button", { class: "btn btn-small btn-link", title: "Borrar el equipo; sus miembros se conservan", onclick: () => delTeam(t) }, "Eliminar"));
   }));
   if (!teams.length) list.append(el("li", { class: "muted", text: "Aún no hay equipos." }));
 }
@@ -103,9 +103,9 @@ function renderMembers() {
         : el("span", { class: "muted", text: "Solo a sí mismo" })),
       el("td", {}, el("span", { class: `pill ${m.active ? "pill-on" : "pill-off"}`, text: m.active ? "Activo" : "Sin acceso" })),
       el("td", { class: "actions" },
-        el("button", { class: "btn btn-small " + (m.active ? "btn-red" : "btn-green"), onclick: () => update(m, { active: !m.active }) },
+        el("button", { class: "btn btn-small " + (m.active ? "btn-red" : "btn-green"), title: m.active ? "Impedir que entre al sistema" : "Permitir que vuelva a entrar", onclick: () => update(m, { active: !m.active }) },
           m.active ? "Quitar acceso" : "Dar acceso"),
-        el("button", { class: "btn btn-small btn-ghost", onclick: () => resetPwd(m) }, "Contraseña"),
+        el("button", { class: "btn btn-small btn-ghost", title: "Poner una contraseña nueva", onclick: () => resetPwd(m) }, "Contraseña"),
         el("button", { class: "btn btn-small btn-ghost", disabled: !m.pending,
           title: m.pending ? "Pasar sus tareas pendientes a otra persona" : "No tiene tareas pendientes",
           onclick: () => openTransfer(m) }, "Transferir pendientes")));
@@ -207,7 +207,7 @@ async function loadPresets() {
     el("div", {}, el("strong", { text: p.title }), p.description ? el("span", { class: "muted", text: " — " + p.description }) : null),
     p.scope === "global"
       ? el("span", { class: "tag", text: "global" })
-      : el("button", { class: "btn btn-small btn-link", onclick: () => delPreset(p) }, "Eliminar"))));
+      : el("button", { class: "btn btn-small btn-link", title: "Quitar esta tarea de la lista", onclick: () => delPreset(p) }, "Eliminar"))));
   if (!presets.length) list.append(el("li", { class: "muted", text: "Sin tareas preestablecidas." }));
 }
 
@@ -226,8 +226,9 @@ document.getElementById("presetForm").addEventListener("submit", async (ev) => {
 });
 
 // ---------------------------------------------------------------- estados (nombres y colores)
-const STATUS_ORDER = ["pendiente", "en_proceso", "completada"];
-const STATUS_HINT = { pendiente: "Recién asignada", en_proceso: "Ya se está trabajando", completada: "Terminada" };
+const STATUS_ORDER = ["pendiente", "en_proceso", "revision", "correccion", "completada"];
+const STATUS_HINT = { pendiente: "Recién asignada", en_proceso: "Ya se está trabajando", revision: "Terminada, falta revisarla",
+  correccion: "Hay que corregirla o cambió su nota", completada: "Aprobada" };
 let statusDraft = null;
 
 function renderStatusEditor(statuses) {
@@ -301,9 +302,9 @@ function renderTemplates() {
         t.description ? el("div", { class: "muted small", text: t.description }) : null,
         el("div", { class: "muted small", text: `${t.steps.length} pasos · ${t.stages} etapa${t.stages === 1 ? "" : "s"}` })),
       el("div", { class: "toolbar-group" },
-        el("a", { class: "btn btn-small btn-primary", href: `/tablero?proceso=${t.id}` }, "Agregar a la línea de tiempo"),
-        el("button", { class: "btn btn-small btn-ghost", onclick: () => openTemplateEditor(t) }, "Editar"),
-        el("button", { class: "btn btn-small btn-link", onclick: () => deleteTemplate(t) }, "Eliminar"))),
+        el("a", { class: "btn btn-small btn-primary", title: "Crear las tareas de este proceso en el tablero", href: `/tablero?proceso=${t.id}` }, "Agregar a la línea de tiempo"),
+        el("button", { class: "btn btn-small btn-ghost", title: "Cambiar el nombre y los pasos", onclick: () => openTemplateEditor(t) }, "Editar"),
+        el("button", { class: "btn btn-small btn-link", title: "Borrar este proceso preestablecido", onclick: () => deleteTemplate(t) }, "Eliminar"))),
     el("div", { class: "tpl-flow" }, ...flowPreview(t.steps)))));
   if (!templates.length) list.append(el("p", { class: "muted", text: "Aún no hay procesos. Crea el primero con “+ Nuevo proceso”." }));
 }

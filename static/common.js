@@ -1,10 +1,11 @@
 // Utilidades compartidas: llamadas a la API, creación segura de nodos y avisos.
 async function api(url, { method = "GET", body } = {}) {
+  const isForm = body instanceof FormData; // archivos: el navegador pone el Content-Type
   const res = await fetch(url, {
     method,
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: { "X-Requested-With": "fetch", ...(isForm ? {} : { "Content-Type": "application/json" }) },
+    body: isForm || body === undefined ? body : JSON.stringify(body),
   });
   let data = null;
   try { data = await res.json(); } catch (_) { /* sin cuerpo JSON */ }
@@ -29,6 +30,47 @@ function el(tag, attrs = {}, ...children) {
   }
   return node;
 }
+
+// ------------------------------------------------------------------ ayuda al pasar el mouse
+// Usa el "title" de cada botón (o data-tip) y lo muestra enseguida, también con el teclado.
+(() => {
+  const SELECTOR = "button, a.btn, a.small-link, summary, [data-tip]";
+  const tip = el("div", { class: "tooltip", role: "tooltip" });
+  let anchor = null, timer;
+  const hide = () => { clearTimeout(timer); anchor = null; tip.remove(); };
+  const show = () => {
+    if (!anchor || !anchor.isConnected) return hide();
+    (anchor.closest("dialog") || document.body).append(tip); // dentro del diálogo, para quedar encima
+    const a = anchor.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    const below = a.bottom + 8 + t.height < innerHeight;
+    tip.style.left = `${Math.max(6, Math.min(innerWidth - t.width - 6, a.left + a.width / 2 - t.width / 2))}px`;
+    tip.style.top = `${below ? a.bottom + 8 : a.top - t.height - 8}px`;
+  };
+  const enter = (e) => {
+    if (e.pointerType === "touch") return;
+    const node = e.target.closest?.(SELECTOR);
+    if (node === anchor) return;
+    hide();
+    if (!node || node.disabled) return; // los desactivados usan la ayuda del navegador
+    if (node.title) { // se quita "title" para que no salgan dos ayudas
+      node.dataset.tip = node.title;
+      if (!node.hasAttribute("aria-description")) node.setAttribute("aria-description", node.title);
+      node.removeAttribute("title");
+    }
+    if (!node.dataset.tip) return;
+    anchor = node;
+    tip.textContent = node.dataset.tip;
+    timer = setTimeout(show, 200);
+  };
+  document.addEventListener("pointerover", enter);
+  document.addEventListener("focusin", (e) => { if (e.target.matches?.(":focus-visible")) enter(e); });
+  document.addEventListener("focusout", hide);
+  document.addEventListener("pointerdown", hide);
+  document.addEventListener("scroll", hide, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  document.documentElement.addEventListener("pointerleave", hide);
+})();
+document.querySelectorAll("dialog [data-close]").forEach((b) => (b.title ||= "Cerrar sin guardar cambios"));
 
 function toast(msg, isError = false) {
   const t = document.getElementById("toast");

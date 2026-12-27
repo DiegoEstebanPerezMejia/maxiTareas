@@ -8,9 +8,9 @@ async function loadCompanies() {
     el("td", { text: `${c.active_members} activos / ${c.members}` }),
     el("td", {}, el("span", { class: `pill ${c.active ? "pill-on" : "pill-off"}`, text: c.active ? "Con acceso" : "Sin acceso" })),
     el("td", { class: "actions" },
-      el("button", { class: "btn btn-small " + (c.active ? "btn-red" : "btn-green"), onclick: () => toggle(c) },
+      el("button", { class: "btn btn-small " + (c.active ? "btn-red" : "btn-green"), title: c.active ? "Bloquear a la empresa, sus miembros y clientes" : "Permitir que la empresa vuelva a entrar", onclick: () => toggle(c) },
         c.active ? "Quitar acceso" : "Dar acceso"),
-      el("button", { class: "btn btn-small btn-ghost", onclick: () => resetPwd(c) }, "Cambiar contraseña")),
+      el("button", { class: "btn btn-small btn-ghost", title: "Poner una contraseña nueva a la empresa", onclick: () => resetPwd(c) }, "Cambiar contraseña")),
   )));
   if (!companies.length) rows.append(el("tr", {}, el("td", { colspan: 5, class: "muted", text: "Aún no hay empresas." })));
 }
@@ -40,7 +40,7 @@ async function loadPresets() {
   const presets = await api("/api/maestra/preestablecidas");
   list.replaceChildren(...presets.map((p) => el("li", {},
     el("div", {}, el("strong", { text: p.title }), p.description ? el("span", { class: "muted", text: " — " + p.description }) : null),
-    el("button", { class: "btn btn-small btn-link", onclick: () => delPreset(p) }, "Eliminar"),
+    el("button", { class: "btn btn-small btn-link", title: "Quitar esta tarea de la lista global", onclick: () => delPreset(p) }, "Eliminar"),
   )));
   if (!presets.length) list.append(el("li", { class: "muted", text: "Sin tareas globales." }));
 }

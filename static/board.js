@@ -1,11 +1,12 @@
 // Núcleo del tablero: estado compartido, cambio de vista y la vista "Línea de tiempo".
 // Miembros en vertical; las tareas avanzan a la derecha en el orden en que se asignaron
 // (lo que se asignó en un mismo momento comparte columna) y las flechas ligan dependencias.
-const STATUS_KEYS = ["pendiente", "en_proceso", "completada"];
+const STATUS_KEYS = ["pendiente", "en_proceso", "revision", "correccion", "completada"];
+const VIEWS = { tiempo: "", procesos: "#procesos", lista: "#lista" };
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 let state = null;
-let view = location.hash === "#procesos" ? "procesos" : "tiempo";
+let view = Object.keys(VIEWS).find((v) => VIEWS[v] && VIEWS[v] === location.hash) || "tiempo";
 
 const timelineEl = document.getElementById("timeline");
 const processEl = document.getElementById("processView");
@@ -19,6 +20,8 @@ const meId = () => state.viewer.id;
 const statusLabel = (key) => state.statuses[key].label;
 const personName = (id) => state.people[id]?.display || "—";
 const canEdit = (t) => !t.context && (isAdmin() || t.created_by_id === meId());
+// Procesos de pedidos que la empresa decidió no mostrar en la línea de tiempo.
+const inTimeline = (t) => !t.process_id || state.processById[t.process_id]?.show_in_timeline !== false;
 const anyDialogOpen = () => !!document.querySelector("dialog[open]");
 
 async function load() {
@@ -57,7 +60,7 @@ function renderLegend() {
 // ------------------------------------------------------------------ vistas
 function setView(next) {
   view = next;
-  history.replaceState(null, "", location.pathname + location.search + (next === "procesos" ? "#procesos" : ""));
+  history.replaceState(null, "", location.pathname + location.search + VIEWS[next]);
   render();
 }
 
@@ -65,9 +68,36 @@ function render() {
   document.querySelectorAll(".seg-btn").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
   timelineEl.hidden = view !== "tiempo";
   processEl.hidden = view !== "procesos";
+  sheetEl.hidden = view !== "lista";
   updatePdfLink();
-  if (view === "procesos") renderProcesses(); else renderTimeline();
+  renderHiddenHint();
+  renderReviewHint();
+  const scroller = { tiempo: timelineEl, procesos: processEl, lista: sheetScroll }[view];
+  const { scrollLeft, scrollTop } = scroller; // al refrescar no se pierde el lugar
+  ({ tiempo: renderTimeline, procesos: renderProcesses, lista: renderSheet })[view]();
+  scroller.scrollLeft = scrollLeft;
+  scroller.scrollTop = scrollTop;
   updateCollapseAllBtn();
+}
+
+// Avisa de las tareas sin completar que solo aparecen en la vista de procesos.
+function renderHiddenHint() {
+  const hint = document.getElementById("hiddenHint");
+  const n = state.tasks.filter((t) => !inTimeline(t) && !t.context && t.status !== "completada"
+    && (isAdmin() || t.assigned_to_id === meId())).length;
+  hint.hidden = view === "procesos" || !n;
+  hint.replaceChildren(`${n} tarea${n === 1 ? "" : "s"} de pedidos ${n === 1 ? "está" : "están"} solo en la vista de procesos. `,
+    el("button", { class: "link-btn", title: "Cambiar a la vista de procesos", onclick: () => setView("procesos") }, "Ver procesos"));
+}
+
+// Avisa a quien asignó que hay tareas esperando su revisión.
+const awaitsReview = (t) => t.can_review && (t.status === "revision" || t.note_changed);
+function renderReviewHint() {
+  const hint = document.getElementById("reviewHint");
+  const list = state.tasks.filter(awaitsReview);
+  hint.hidden = !list.length;
+  if (list.length) hint.replaceChildren(`${list.length} tarea${list.length === 1 ? " espera" : "s esperan"} tu revisión. `,
+    el("button", { class: "link-btn", title: "Abrir la primera tarea que espera tu revisión", onclick: () => openDetail(list[0]) }, "Revisar"));
 }
 
 function updatePdfLink() {
@@ -77,7 +107,7 @@ function updatePdfLink() {
   pdfBtn.href = `/exportar.pdf?${params}`;
 }
 
-// Filtros comunes a ambas vistas.
+// Filtros comunes a todas las vistas.
 function rowsInScope() {
   const team = teamFilter.value;
   return state.rows.filter((m) => !team || String(m.team_id) === team);
@@ -107,7 +137,7 @@ function packColumns(tasks) {
 function renderTimeline() {
   let rows = rowsInScope();
   const rowIds = new Set(rows.map((m) => m.id));
-  const tasks = state.tasks.filter((t) =>
+  const tasks = state.tasks.filter((t) => inTimeline(t) &&
     rowIds.has(t.assigned_to_id) && (showDone.checked || t.status !== "completada"));
   const { cols, colOf } = packColumns(tasks);
 
@@ -156,7 +186,7 @@ function renderTimeline() {
         el("div", { class: "member-full", text: m.name }),
         m.team_name ? el("div", { class: "member-team", text: m.team_name }) : null,
         // En la vista de un miembro los conteos de otros serían parciales: solo se muestran los propios.
-        (isAdmin() || m.id === meId()) ? statusCounts(state.tasks.filter((t) => t.assigned_to_id === m.id && !t.context)) : null),
+        (isAdmin() || m.id === meId()) ? statusCounts(state.tasks.filter((t) => t.assigned_to_id === m.id && !t.context && inTimeline(t))) : null),
       state.assignable.includes(m.id)
         ? el("button", { class: "btn btn-small", title: `Asignar tarea a ${m.display}`, onclick: () => openTaskDialog({ assignee: m.id }) }, "+")
         : null);
@@ -180,7 +210,9 @@ function renderTimeline() {
 }
 
 function statusCounts(tasks) {
-  return el("div", { class: "counts" }, ...STATUS_KEYS.map((k) =>
+  // Los estados de revisión solo aparecen cuando hay tareas en ellos.
+  const shown = STATUS_KEYS.filter((k) => !["revision", "correccion"].includes(k) || tasks.some((t) => t.status === k));
+  return el("div", { class: "counts" }, ...shown.map((k) =>
     el("span", { title: statusLabel(k) }, el("i", { class: `dot dot-${k}` }), String(tasks.filter((t) => t.status === k).length))));
 }
 
@@ -190,15 +222,17 @@ function taskCard(t) {
   const proc = t.process_id ? state.processById[t.process_id] : null;
   const collapsed = collapsedTasks.has(t.id);
   const card = el("article", {
-    class: `task task-${t.status}` + (t.context ? " task-context" : "") + (t.blocked ? " task-blocked" : "")
+    class: `task task-${t.look}` + (t.context ? " task-context" : "") + (t.blocked ? " task-blocked" : "")
       + (collapsed ? " task-collapsed" : ""),
     "data-id": t.id,
     onmouseenter: () => highlight(timelineEl, t.id, true),
     onmouseleave: () => highlight(timelineEl, t.id, false),
   },
     el("div", { class: "task-head" },
+      avatarOf(t),
       el("span", { class: "task-num", text: `#${t.id}` }),
       el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
+      changedTag(t),
       t.blocked ? el("span", { class: "badge badge-blocked", title: "Espera a que se completen las tareas previas", text: "🔒 Bloqueada" }) : null,
       t.context ? el("span", { class: "tag", text: "Contexto" }) : null,
       el("button", { class: "collapse-btn", "aria-expanded": String(!collapsed),
@@ -207,25 +241,26 @@ function taskCard(t) {
     el("h3", { class: "task-title", text: t.title }),
     t.description ? el("p", { class: "task-desc clamp-3", text: t.description }) : null,
     notePreview(t),
+    reviewPreview(t),
     waiting.length ? el("div", { class: "task-deps" }, el("span", { class: "muted", text: "Espera a:" }),
       ...waiting.map((d) => el("span", { class: `dep-chip dep-${d.status}`, title: `${d.title} — ${statusLabel(d.status)}`, text: `#${d.id} ${d.title}` }))) : null,
     t.mentions.length ? el("div", { class: "task-mentions" },
       ...t.mentions.map((m) => el("span", { class: "mention" + (m.id === meId() ? " mention-me" : ""), title: m.name, text: "@" + m.alias }))) : null,
     el("div", { class: "task-meta", text: `Asignó ${t.created_by_name} · ${fmtDateTime(t.created_at)}` }),
     (t.description || t.note || (mine && !t.context)) ? el("div", { class: "task-links" },
-      (t.description || t.note) ? el("button", { class: "link-btn", onclick: () => openDetail(t) }, "Ver nota completa") : null,
-      mine && !t.context && !t.note ? el("button", { class: "link-btn", onclick: () => openDetail(t, { focusNote: true }) }, "+ Agregar nota") : null) : null,
+      (t.description || t.note) ? el("button", { class: "link-btn", title: "Abrir la descripción y la nota completas", onclick: () => openDetail(t) }, "Ver nota completa") : null,
+      mine && !t.context && !t.note ? el("button", { class: "link-btn", title: "Escribir un comentario o nota en esta tarea", onclick: () => openDetail(t, { focusNote: true }) }, "+ Agregar nota") : null) : null,
   );
   if (t.context) return card;
 
-  const actions = el("div", { class: "task-actions" });
+  const actions = el("div", { class: "task-actions" }, ...reviewButtons(t, "btn-small"));
   if (mine) actions.append(...statusButtons(t, "btn-small"));
   if (state.assignable.length)
     actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Crear una tarea que dependa de esta",
       onclick: () => openTaskDialog({ dependsOn: t.id }) }, "→ Siguiente paso"));
   if (canEdit(t)) {
-    actions.append(el("button", { class: "btn btn-small btn-ghost", onclick: () => openEditDialog(t) }, "Editar"));
-    actions.append(el("button", { class: "btn btn-small btn-link", onclick: () => removeTask(t) }, "Eliminar"));
+    actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Cambiar nombre, detalles, responsable o dependencias", onclick: () => openEditDialog(t) }, "Editar"));
+    actions.append(el("button", { class: "btn btn-small btn-link", title: "Borrar esta tarea", onclick: () => removeTask(t) }, "Eliminar"));
   }
   if (actions.childNodes.length) card.append(actions);
   return card;
@@ -236,6 +271,36 @@ function notePreview(t, extraClass = "clamp-2") {
   if (!t.note) return null;
   return el("p", { class: `task-note ${extraClass}`, title: t.note },
     el("strong", { text: `Nota de ${t.note_by_name || personName(t.assigned_to_id)}: ` }), t.note);
+}
+
+// Inicial(es) de la persona asignada, visible en cada tarea.
+const avatarOf = (t) => el("span", { class: "avatar avatar-xs", "data-tip": `Asignada a ${personName(t.assigned_to_id)}`, text: initials(personName(t.assigned_to_id)) });
+const changedTag = (t) => t.note_changed ? el("span", { class: "tag tag-changed", "data-tip": "La nota cambió y falta que la revise quien asignó la tarea", text: "Nota modificada" }) : null;
+
+// Qué falta corregir, mientras la tarea no vuelva a enviarse.
+function reviewPreview(t, extraClass = "") {
+  const last = t.reviews[t.reviews.length - 1];
+  if (t.status !== "correccion" || !last?.comment) return null;
+  return el("p", { class: `task-note review-note clamp-3 ${extraClass}`, title: last.comment }, el("strong", { text: `Corregir (${last.by}): ` }), last.comment);
+}
+
+// Botones de quien revisa: aprobar o devolver.
+function reviewButtons(t, size, compact = false) {
+  if (!awaitsReview(t)) return [];
+  return [
+    el("button", { class: `btn ${size} btn-st-completada`, title: `Aprobar la revisión y marcar como “${statusLabel("completada")}”`,
+      "aria-label": "Aprobar revisión", onclick: () => sendReview(t, true) }, compact ? "✓" : "Aprobar"),
+    el("button", { class: `btn ${size} btn-st-correccion`, title: "Devolver la tarea para que se corrija, con un comentario",
+      "aria-label": "No pasó la revisión", onclick: () => openReject(t) }, compact ? "✕" : "No pasó")];
+}
+
+async function sendReview(t, approved, comment = "") {
+  try {
+    await api(`/api/tareas/${t.id}/revision`, { method: "POST", body: { approved, comment } });
+    toast(approved ? "Revisión aprobada" : "Tarea devuelta para corregir");
+    await load();
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
 }
 
 // ------------------------------------------------------------------ comprimir / desplegar
@@ -263,6 +328,7 @@ function updateCollapseAllBtn() {
   const all = ids.length > 0 && ids.every((id) => collapsedTasks.has(id));
   const btn = document.getElementById("collapseAllBtn");
   btn.textContent = all ? "Desplegar todas" : "Comprimir todas";
+  btn.title = all ? "Mostrar completas todas las tarjetas" : "Dejar solo el nombre y el estado en todas las tarjetas";
   btn.hidden = view !== "tiempo";
 }
 
@@ -276,15 +342,22 @@ document.getElementById("collapseAllBtn").addEventListener("click", () => {
 
 // Botones de estado para la persona asignada (usa los nombres definidos por la empresa).
 function statusButtons(t, size, compact = false) {
-  const lock = t.blocked ? { disabled: true, title: "Bloqueada hasta que se completen las tareas previas" } : {};
+  if (t.status === "completada" && t.needs_review) return []; // aprobada: la reabre quien la asignó
   const out = [];
-  const make = (key, text, extra = {}) => el("button", {
-    class: `btn ${size} ${key === "pendiente" ? "btn-ghost" : "btn-st-" + key}`,
-    title: compact ? `Marcar como “${statusLabel(key)}”` : null, ...extra,
-    onclick: () => setStatus(t, key) }, text);
-  if (t.status !== "en_proceso") out.push(make("en_proceso", compact ? "▶" : statusLabel("en_proceso"), lock));
-  if (t.status !== "completada") out.push(make("completada", compact ? "✓" : statusLabel("completada"), lock));
-  if (t.status !== "pendiente") out.push(make("pendiente", compact ? "↺" : "Reabrir", { title: `Volver a “${statusLabel("pendiente")}”` }));
+  const make = (key, icon, text, tip, locked) => el("button", {
+    class: `btn ${size} ${key === "pendiente" ? "btn-ghost" : "btn-st-" + key}`, "aria-label": text,
+    disabled: locked && t.blocked, title: locked && t.blocked ? "Bloqueada hasta que se completen las tareas previas" : tip,
+    onclick: () => setStatus(t, key) }, compact ? icon : text);
+  if (t.status !== "en_proceso") out.push(make("en_proceso", "▶", statusLabel("en_proceso"),
+    t.status === "revision" ? "Retirar de revisión y seguir trabajando en ella" : `Marcar como “${statusLabel("en_proceso")}”: ya la estás trabajando`, true));
+  if (!t.needs_review) {
+    if (t.status !== "completada") out.push(make("completada", "✓", statusLabel("completada"), `Marcar como “${statusLabel("completada")}”`, true));
+  } else if (t.status !== "revision" || t.note_changed) {
+    const again = t.reviews.length > 0;
+    out.push(make("revision", "✓", again ? "Enviar de nuevo a revisión" : "Terminar y enviar a revisión",
+      `Terminaste: ${t.created_by_name} la revisará`, true));
+  }
+  if (!["pendiente", "revision"].includes(t.status)) out.push(make("pendiente", "↺", "Reabrir", `Volver a “${statusLabel("pendiente")}”`));
   return out;
 }
 
@@ -359,6 +432,7 @@ function fmtDateTime(iso) {
 
 // Ir a una tarea en la línea de tiempo y resaltarla.
 function focusTask(id) {
+  if (state.taskById[id] && !inTimeline(state.taskById[id])) { openDetail(state.taskById[id]); return; }
   if (view !== "tiempo") setView("tiempo");
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const card = timelineEl.querySelector(`.task[data-id="${id}"]`);
@@ -388,6 +462,10 @@ async function removeTask(t) {
 
 // ------------------------------------------------------------------ eventos
 document.querySelectorAll(".seg-btn").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+window.addEventListener("hashchange", () => {
+  const next = Object.keys(VIEWS).find((v) => VIEWS[v] === location.hash);
+  if (state && next && next !== view) setView(next);
+});
 showDone.addEventListener("change", render);
 teamFilter.addEventListener("change", render);
 let resizeTimer;

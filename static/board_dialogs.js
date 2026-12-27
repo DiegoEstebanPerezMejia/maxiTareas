@@ -9,6 +9,7 @@ function selectAll(button, container, labels) {
     button.textContent = all ? labels[1] : labels[0];
     button.disabled = list.length === 0;
   };
+  button.title = "Marcar o desmarcar todos los elementos de la lista";
   button.addEventListener("click", () => {
     const list = boxes();
     const all = list.every((b) => b.checked);
@@ -76,7 +77,7 @@ function openTaskDialog({ assignee, dependsOn } = {}) {
   // Atajos por equipo: marcan a todas las personas de ese equipo que puedes asignar.
   const teamQuick = document.getElementById("teamQuick");
   const teams = state.teams.filter((tm) => options.some((m) => m.team_id === tm.id));
-  teamQuick.replaceChildren(...teams.map((tm) => el("button", { type: "button", class: "team-btn", onclick: () => {
+  teamQuick.replaceChildren(...teams.map((tm) => el("button", { type: "button", class: "team-btn", title: `Marcar a todo el equipo ${tm.name}`, onclick: () => {
     assigneeList.querySelectorAll("input").forEach((i) => { if (state.people[i.value]?.team_id === tm.id) i.checked = true; });
     assigneeList.dispatchEvent(new Event("change", { bubbles: true }));
   } }, "+ " + tm.name)));
@@ -315,7 +316,7 @@ function openDetail(t, { focusNote = false } = {}) {
   const proc = t.process_id ? state.processById[t.process_id] : null;
   const person = state.people[t.assigned_to_id];
   const chips = (ids) => ids.map((id) => state.taskById[id]).filter(Boolean).map((d) =>
-    el("button", { class: `dep-chip dep-${d.status}`, title: statusLabel(d.status),
+    el("button", { class: `dep-chip dep-${d.status}`, title: `Ver la tarea ${d.title} (${statusLabel(d.status)})`,
       onclick: () => openDetail(d) }, `#${d.id} ${d.title}`));
   const waiting = chips(t.depends_on), after = chips(t.dependents);
   const fmt = (iso) => iso ? new Date(iso).toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" }) : "—";
@@ -326,8 +327,10 @@ function openDetail(t, { focusNote = false } = {}) {
     area.value = t.note || "";
     noteBlock = el("div", { class: "field" }, area,
       el("div", { class: "toolbar-group" },
-        el("button", { class: "btn btn-primary btn-small", onclick: () => saveNote(t, area.value) }, "Guardar nota"),
-        t.note ? el("button", { class: "btn btn-link btn-small", onclick: () => saveNote(t, "") }, "Borrar nota") : null,
+        el("button", { class: "btn btn-primary btn-small", title: "Guardar tu nota; quien asignó la tarea podrá leerla", onclick: () => saveNote(t, area.value) }, "Guardar nota"),
+        t.note ? el("button", { class: "btn btn-link btn-small", title: "Quitar tu nota de la tarea", onclick: () => saveNote(t, "") }, "Borrar nota") : null,
+        t.needs_review && ["revision", "completada"].includes(t.status)
+          ? el("span", { class: "muted small", text: "Si la cambias, se avisará a quien revisa." }) : null,
         t.note_updated_at ? el("span", { class: "muted small", text: `Actualizada ${fmt(t.note_updated_at)}` }) : null));
     if (focusNote) setTimeout(() => area.focus(), 50);
   } else {
@@ -337,19 +340,24 @@ function openDetail(t, { focusNote = false } = {}) {
       : el("p", { class: "muted small", text: t.context ? "No disponible (tarea de contexto)." : "La persona asignada aún no deja nota." });
   }
 
-  const actions = el("div", { class: "task-actions" });
+  const actions = el("div", { class: "task-actions" }, ...reviewButtons(t, "btn-small"));
+  if (t.can_review && t.status === "completada" && !t.note_changed)
+    actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Reabrir esta tarea aprobada para que se corrija", onclick: () => openReject(t) }, "Devolver para corregir"));
   if (mine) actions.append(...statusButtons(t, "btn-small"));
-  if (canEdit(t)) actions.append(el("button", { class: "btn btn-small btn-ghost", onclick: () => { detailDialog.close(); openEditDialog(t); } }, "Editar"));
-  actions.append(el("button", { class: "btn btn-small btn-ghost", onclick: () => { detailDialog.close(); focusTask(t.id); } }, "Ver en la línea de tiempo"));
+  if (canEdit(t)) actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Cambiar nombre, detalles, responsable o dependencias", onclick: () => { detailDialog.close(); openEditDialog(t); } }, "Editar"));
+  if (proc && proc.order && !t.context)
+    actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Ver los productos y cantidades del pedido", onclick: () => openOrder(proc.order.id) }, `Ver pedido #${proc.order.folio}`));
+  if (inTimeline(t)) actions.append(el("button", { class: "btn btn-small btn-ghost", title: "Ir a esta tarea en la línea de tiempo", onclick: () => { detailDialog.close(); focusTask(t.id); } }, "Ver en la línea de tiempo"));
 
   detailBody.replaceChildren(...[
     el("div", { class: "detail-head" },
       el("div", { class: "task-head" },
         el("span", { class: "task-num", text: `#${t.id}` }),
         el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
+        changedTag(t),
         t.blocked ? el("span", { class: "badge badge-blocked", text: "🔒 Bloqueada" }) : null,
         t.context ? el("span", { class: "tag", text: "Contexto" }) : null),
-      el("button", { class: "btn btn-small btn-ghost", onclick: () => detailDialog.close() }, "Cerrar")),
+      el("button", { class: "btn btn-small btn-ghost", title: "Cerrar el detalle", onclick: () => detailDialog.close() }, "Cerrar")),
     el("h2", { class: "detail-title", text: t.title }),
     el("dl", { class: "detail-meta" },
       el("dt", { text: "Responsable" }), el("dd", { text: person ? `${person.display} (${person.name})` : personName(t.assigned_to_id) }),
@@ -359,6 +367,11 @@ function openDetail(t, { focusNote = false } = {}) {
     el("section", { class: "detail-section" }, el("h3", { text: "Descripción" }),
       t.description ? el("p", { class: "detail-text", text: t.description }) : el("p", { class: "muted small", text: "Sin descripción." })),
     el("section", { class: "detail-section detail-note" }, el("h3", { text: mine ? "Tu nota o comentario" : "Nota de la persona asignada" }), noteBlock),
+    t.reviews.length ? el("section", { class: "detail-section" }, el("h3", { text: "Revisiones" }),
+      el("ul", { class: "review-log" }, ...t.reviews.slice().reverse().map((r) => el("li", { class: `log-${r.kind}` },
+        el("strong", { text: { enviada: "Enviada a revisión", aprobada: "Aprobada", devuelta: "No pasó la revisión" }[r.kind] }),
+        el("span", { class: "muted", text: ` · ${r.by} · ${fmt(r.at)}` }),
+        r.comment ? el("p", { class: "detail-text", text: r.comment }) : null)))) : null,
     waiting.length ? el("section", { class: "detail-section" }, el("h3", { text: "Espera a" }), el("div", { class: "task-deps" }, ...waiting)) : null,
     after.length ? el("section", { class: "detail-section" }, el("h3", { text: "La esperan" }), el("div", { class: "task-deps" }, ...after)) : null,
     t.mentions.length ? el("section", { class: "detail-section" }, el("h3", { text: "Mencionados" }),
@@ -366,6 +379,21 @@ function openDetail(t, { focusNote = false } = {}) {
     actions].filter(Boolean));  // replaceChildren convertiría null en texto
   if (!detailDialog.open) detailDialog.showModal();
 }
+
+// ---- devolver una tarea con comentario
+const rejectDialog = document.getElementById("rejectDialog");
+const rejectComment = document.getElementById("rejectComment");
+let rejecting = null;
+function openReject(t) {
+  rejecting = t;
+  rejectComment.value = "";
+  document.getElementById("rejectTask").textContent = `#${t.id} ${t.title} · ${personName(t.assigned_to_id)}`;
+  rejectDialog.showModal();
+}
+document.getElementById("rejectForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (await sendReview(rejecting, false, rejectComment.value)) rejectDialog.close();
+});
 
 async function saveNote(t, note) {
   try {
