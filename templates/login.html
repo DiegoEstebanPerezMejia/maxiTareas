@@ -9,8 +9,9 @@
   <form method="post" class="form">
     <label>Usuario<input name="username" autocomplete="username" autocapitalize="none" required autofocus></label>
     <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
-    <button class="btn btn-primary" type="submit">Entrar</button>
+    <button title="Iniciar sesión" class="btn btn-primary" type="submit">Entrar</button>
   </form>
-  <a class="small-link" href="{{ url_for('master_login') }}">Cuenta maestra</a>
+  <a title="Ir al acceso de clientes" class="btn btn-ghost btn-center" href="{{ url_for('customer_login') }}">Soy cliente: hacer un pedido</a>
+  <a title="Acceso de administración general" class="small-link" href="{{ url_for('master_login') }}">Cuenta maestra</a>
 </div>
 {% endblock %}

@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Pedidos{% endblock %}
+{% block header %}
+<header class="topbar">
+  <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }} · Pedidos</span></div>
+  <div class="topbar-right">
+    <a title="Miembros, equipos, estados y procesos" class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>
+    <a title="Ir al tablero de tareas" class="btn btn-primary" href="{{ url_for('board') }}">Ver tablero</a>
+    <a title="Cerrar tu sesión" class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
+  </div>
+</header>
+{% endblock %}
+{% block content %}
+<div class="toolbar">
+  <div class="view-switch" role="group" aria-label="Sección">
+    <button title="Pedidos recibidos y su avance" type="button" class="seg-btn" data-tab="pedidos" aria-pressed="true">Pedidos</button>
+    <button title="Catálogo y precios" type="button" class="seg-btn" data-tab="productos" aria-pressed="false">Productos</button>
+    <button title="Cuentas de clientes y su lista de precios" type="button" class="seg-btn" data-tab="clientes" aria-pressed="false">Clientes</button>
+    <button title="Proceso y nombre que llevan los pedidos" type="button" class="seg-btn" data-tab="config" aria-pressed="false">Configuración</button>
+  </div>
+</div>
+
+<section data-panel="pedidos" class="panel">
+  <div class="panel-head">
+    <h2>Pedidos</h2>
+    <div class="toolbar-group">
+      <input type="search" id="orderSearch" class="compact" placeholder="Folio o cliente…" aria-label="Buscar pedido">
+      <select id="orderStatus" class="compact" aria-label="Filtrar por estado"></select>
+    </div>
+  </div>
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>Pedido</th><th>Cliente</th><th>Estado</th><th>Proceso</th><th>En línea de tiempo</th><th class="num">Total</th><th></th></tr></thead>
+    <tbody id="orderRows"></tbody></table></div>
+  <div id="orderPager" class="pager"></div>
+</section>
+
+<section data-panel="productos" class="panel" hidden>
+  <div class="panel-head">
+    <h2>Productos</h2>
+    <div class="toolbar-group">
+      <button title="Agregar o actualizar productos desde un archivo" type="button" class="btn btn-ghost" id="importBtn">Cargar CSV</button>
+      <button title="Dar de alta un producto a mano" type="button" class="btn btn-primary" id="newProduct">+ Nuevo producto</button>
+      <input type="file" id="importFile" accept=".csv,.txt,text/csv" hidden>
+    </div>
+  </div>
+  <p class="muted small">El CSV lleva 10 columnas en este orden: <strong>clave, artículo y {{ price_lists }} precios</strong>. Las claves que ya existen se actualizan.
+    <a href="{{ url_for('static', filename='ejemplo_productos.csv') }}" download>Descargar ejemplo</a>. Cada cliente ve solo el precio de su lista; un precio vacío o en cero oculta el producto a los clientes de esa lista.</p>
+  <input type="search" id="productSearch" placeholder="Buscar por clave o artículo…" aria-label="Buscar producto">
+  <div class="table-wrap"><table class="table table-tight">
+    <thead><tr><th>Clave</th><th>Artículo</th>{% for i in range(1, price_lists + 1) %}<th class="num">Precio {{ i }}</th>{% endfor %}<th></th></tr></thead>
+    <tbody id="productRows"></tbody></table></div>
+  <div id="productPager" class="pager"></div>
+</section>
+
+<section data-panel="clientes" class="panel" hidden>
+  <h2>Clientes</h2>
+  <p class="muted small">Tus clientes entran en <a href="{{ url_for('customer_login') }}">{{ url_for('customer_login', _external=True) }}</a> y solo ven el apartado de pedidos, con los precios de su lista.</p>
+  <form id="customerForm" class="inline-form">
+    <input name="name" placeholder="Nombre del cliente" maxlength="150" required>
+    <input name="username" placeholder="Usuario (sin espacios)" pattern="[A-Za-z0-9._\-]+" autocapitalize="none" autocomplete="off" required>
+    <input name="password" type="password" placeholder="Contraseña (mín. 6)" minlength="6" autocomplete="new-password" required>
+    <select name="price_list" aria-label="Lista de precios">{% for i in range(1, price_lists + 1) %}<option value="{{ i }}">Precio {{ i }}</option>{% endfor %}</select>
+    <button title="Crear la cuenta de este cliente" class="btn btn-primary">Agregar cliente</button>
+  </form>
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>Cliente</th><th>Usuario</th><th>Lista de precios</th><th class="num">Pedidos</th><th>Acceso</th><th></th></tr></thead>
+    <tbody id="customerRows"></tbody></table></div>
+</section>
+
+<section data-panel="config" class="panel" hidden>
+  <h2>Configuración de pedidos</h2>
+  <form id="configForm" class="form form-narrow">
+    <label>Proceso preestablecido de los pedidos<select name="template_id" id="cfgTemplate"></select></label>
+    <p class="muted small" id="cfgNoTemplates" hidden>Aún no tienes procesos. Créalos en <a href="{{ url_for('company_admin') }}">Administrar → Procesos preestablecidos</a>.</p>
+    <label class="toggle"><input type="checkbox" name="auto_process"> Crear el proceso automáticamente al recibir cada pedido</label>
+    <p class="muted small">Si lo dejas apagado, tú eliges en cada pedido si lleva proceso y cuál.</p>
+    <label>Nombre del proceso de cada pedido<input name="process_name" id="cfgName" maxlength="150" required></label>
+    <div class="toolbar-group" id="cfgTokens"><span class="muted small">Insertar:</span></div>
+    <p class="small">Ejemplo: <strong id="cfgPreview"></strong></p>
+    <label class="toggle"><input type="checkbox" name="show_in_timeline"> Agregar las tareas del pedido a la línea de tiempo</label>
+    <p class="muted small">Si lo apagas, las tareas se siguen asignando, pero solo se ven en la vista de Procesos. También se puede cambiar por pedido.</p>
+    <label>Responsable general<select name="fallback_assignee_id" id="cfgFallback"></select></label>
+    <p class="muted small">Hace los pasos que no tienen un responsable sugerido en el proceso.</p>
+    <p class="flash flash-error" id="cfgWarning" hidden></p>
+    <div><button title="Aplicar a los pedidos nuevos" class="btn btn-primary">Guardar configuración</button></div>
+  </form>
+</section>
+
+<dialog id="productDialog" class="dialog">
+  <form id="productForm" method="dialog" class="form">
+    <h2 id="productTitle">Nuevo producto</h2>
+    <label>Clave<input name="sku" maxlength="60" required></label>
+    <label>Artículo<input name="name" maxlength="250" required></label>
+    <div class="price-grid">{% for i in range(1, price_lists + 1) %}<label>Precio {{ i }}<input name="price{{ i }}" inputmode="decimal"></label>{% endfor %}</div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button title="Guardar este producto" type="submit" class="btn btn-primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="importDialog" class="dialog dialog-wide">
+  <div class="form">
+    <h2>Cargar productos</h2>
+    <div id="importBody" class="form"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button title="Guardar los productos del archivo" type="button" class="btn btn-primary" id="importConfirm">Cargar</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="processDialog" class="dialog">
+  <form id="processForm" method="dialog" class="form">
+    <h2 id="processTitle">Proceso del pedido</h2>
+    <label>Proceso preestablecido<select id="opTemplate" required></select></label>
+    <label>Nombre del proceso<input id="opName" maxlength="150" required></label>
+    <div class="field"><span class="field-label">Responsables</span><div id="opSteps" class="step-rows"></div></div>
+    <label class="toggle"><input type="checkbox" id="opTimeline"> Agregar a la línea de tiempo</label>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button title="Crear las tareas de este pedido" type="submit" class="btn btn-primary">Crear proceso</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='orders_common.js') }}"></script>
+<script src="{{ url_for('static', filename='company_orders.js') }}"></script>
+{% endblock %}

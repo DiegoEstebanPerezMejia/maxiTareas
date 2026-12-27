@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Tablero{% endblock %}
+{% block body_class %}board-body{% endblock %}
 {% block main_class %}board-main{% endblock %}
 {% block header %}
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }}</span></div>
   <div class="topbar-right">
-    {% if is_admin %}<a class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
+    {% if is_admin %}<a title="Ver pedidos, productos y clientes" class="btn btn-ghost" href="{{ url_for('company_orders') }}">Pedidos{% if new_orders %} <span class="count-badge" title="Pedidos por atender">{{ new_orders }}</span>{% endif %}</a>
+    <a title="Miembros, equipos, estados y procesos" class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
     <span class="who">{{ (me.alias or me.name) if me else 'Cuenta de empresa' }}</span>
-    <a class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
+    <a title="Cerrar tu sesión" class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
 </header>
 {% endblock %}
@@ -15,22 +17,32 @@
 <div class="toolbar">
   <div class="toolbar-group">
     <div class="view-switch" role="group" aria-label="Vista">
-      <button type="button" class="seg-btn" data-view="tiempo" aria-pressed="true">Línea de tiempo</button>
-      <button type="button" class="seg-btn" data-view="procesos" aria-pressed="false">Procesos (lineal)</button>
+      <button title="Tareas por persona, en el orden en que se asignaron" type="button" class="seg-btn" data-view="tiempo" aria-pressed="true">Línea de tiempo</button>
+      <button title="Cada proceso de izquierda a derecha, por etapas" type="button" class="seg-btn" data-view="procesos" aria-pressed="false">Procesos (lineal)</button>
+      <button type="button" class="seg-btn" title="Una tarea por renglón, como en una hoja de cálculo" data-view="lista" aria-pressed="false">Lista (vertical)</button>
     </div>
     <select id="teamFilter" class="compact" {% if not is_admin %}hidden{% endif %} aria-label="Filtrar por equipo"></select>
     <label class="toggle"><input type="checkbox" id="showDone" checked> <span id="showDoneLabel">Mostrar completadas</span></label>
     <button type="button" class="btn btn-ghost btn-small" id="collapseAllBtn" title="Desplegar o comprimir todas las tarjetas de la línea de tiempo">Comprimir todas</button>
   </div>
   <div class="toolbar-group">
-    <a class="btn btn-ghost" id="pdfBtn" href="{{ url_for('export_pdf') }}">Descargar PDF</a>
-    <button type="button" class="btn btn-ghost" id="newProcessBtn" hidden>+ Agregar proceso</button>
-    <button type="button" class="btn btn-primary" id="newTaskBtn">+ Asignar tarea</button>
+    <a title="Descargar un reporte con los filtros actuales" class="btn btn-ghost" id="pdfBtn" href="{{ url_for('export_pdf') }}">Descargar PDF</a>
+    <button title="Crear de una vez las tareas de un proceso preestablecido" type="button" class="btn btn-ghost" id="newProcessBtn" hidden>+ Agregar proceso</button>
+    <button title="Crear una o varias tareas y asignarlas" type="button" class="btn btn-primary" id="newTaskBtn">+ Asignar tarea</button>
   </div>
 </div>
 <div class="legend" id="legend" data-scope="{{ 'admin' if is_admin else 'member' }}"></div>
+<p id="reviewHint" class="hidden-hint small" hidden></p>
+<p id="hiddenHint" class="hidden-hint small" hidden></p>
 <div id="timeline" class="timeline" aria-live="polite"><p class="muted pad">Cargando…</p></div>
 <div id="processView" class="process-view" hidden></div>
+<section id="sheetView" class="sheet-view" hidden>
+  <div class="sheet-preview" aria-live="polite">
+    <span class="sheet-ref" id="sheetRef"></span>
+    <div class="sheet-text" id="sheetText" tabindex="0" aria-label="Contenido completo de la celda"></div>
+  </div>
+  <div id="sheetScroll" class="sheet-scroll"></div>
+</section>
 
 <!-- Asignar tareas (una o varias) -->
 <dialog id="taskDialog" class="dialog">
@@ -79,7 +91,7 @@
     <div class="dialog-actions">
       <p class="summary" id="taskSummary"></p>
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-      <button type="submit" class="btn btn-primary">Asignar</button>
+      <button title="Crear las tareas con estos datos" type="submit" class="btn btn-primary">Asignar</button>
     </div>
   </form>
 </dialog>
@@ -116,7 +128,7 @@
     <div class="dialog-actions">
       <p class="summary" id="procSummary"></p>
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-      <button type="submit" class="btn btn-primary">Agregar proceso</button>
+      <button title="Crear las tareas del proceso" type="submit" class="btn btn-primary">Agregar proceso</button>
     </div>
   </form>
 </dialog>
@@ -139,7 +151,20 @@
     </div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-      <button type="submit" class="btn btn-primary">Guardar cambios</button>
+      <button title="Guardar los cambios de la tarea" type="submit" class="btn btn-primary">Guardar cambios</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Devolver una tarea que no pasó la revisión -->
+<dialog id="rejectDialog" class="dialog">
+  <form id="rejectForm" method="dialog" class="form">
+    <h2>No pasó la revisión</h2>
+    <p class="muted" id="rejectTask"></p>
+    <label>¿Qué hay que corregir? (opcional)<textarea id="rejectComment" rows="4" maxlength="2000"></textarea></label>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="submit" class="btn btn-st-correccion" title="Devolver la tarea a la persona asignada">Devolver para corregir</button>
     </div>
   </form>
 </dialog>
@@ -150,7 +175,9 @@
 </dialog>
 {% endblock %}
 {% block scripts %}
+<script src="{{ url_for('static', filename='orders_common.js') }}"></script>
 <script src="{{ url_for('static', filename='board.js') }}"></script>
+<script src="{{ url_for('static', filename='board_sheet.js') }}"></script>
 <script src="{{ url_for('static', filename='board_processes.js') }}"></script>
 <script src="{{ url_for('static', filename='board_dialogs.js') }}"></script>
 {% endblock %}

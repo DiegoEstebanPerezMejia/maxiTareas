@@ -4,8 +4,9 @@
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }} · Administración</span></div>
   <div class="topbar-right">
-    <a class="btn btn-primary" href="{{ url_for('board') }}">Ver tablero</a>
-    <a class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
+    <a title="Ver pedidos, productos y clientes" class="btn btn-ghost" href="{{ url_for('company_orders') }}">Pedidos{% if new_orders %} <span class="count-badge" title="Pedidos por atender">{{ new_orders }}</span>{% endif %}</a>
+    <a title="Ir al tablero de tareas" class="btn btn-primary" href="{{ url_for('board') }}">Ver tablero</a>
+    <a title="Cerrar tu sesión" class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
 </header>
 {% endblock %}
@@ -22,18 +23,18 @@
 
 <section class="panel">
   <h2>Estados de las tareas</h2>
-  <p class="muted small">Cambia cómo se llaman y de qué color se ven los tres estados. Aplica a todo el tablero, la vista de procesos y el PDF.</p>
+  <p class="muted small">Cambia cómo se llaman y de qué color se ven los estados. Solo esta cuenta puede cambiarlos. Aplica a todo el tablero, la vista de procesos y el PDF.</p>
   <div id="statusEditor" class="status-editor"></div>
   <div class="toolbar-group">
-    <button class="btn btn-primary" id="saveStatuses">Guardar estados</button>
-    <button class="btn btn-ghost" id="resetStatuses">Restablecer valores originales</button>
+    <button title="Aplicar estos nombres y colores a toda la empresa" class="btn btn-primary" id="saveStatuses">Guardar estados</button>
+    <button title="Volver a los nombres y colores originales" class="btn btn-ghost" id="resetStatuses">Restablecer valores originales</button>
   </div>
 </section>
 
 <section class="panel">
   <div class="panel-head">
     <h2>Procesos preestablecidos</h2>
-    <button class="btn btn-primary" id="newTemplate">+ Nuevo proceso</button>
+    <button title="Definir una secuencia de pasos reutilizable" class="btn btn-primary" id="newTemplate">+ Nuevo proceso</button>
   </div>
   <p class="muted small">Define secuencias de pasos que cualquiera puede agregar a la línea de tiempo. Cada etapa empieza cuando se completa la anterior; marca “en paralelo” para que dos pasos ocurran al mismo tiempo.</p>
   <div id="templateList" class="tpl-list"></div>
@@ -43,7 +44,7 @@
   <h2>Equipos</h2>
   <form id="teamForm" class="inline-form">
     <input name="name" placeholder="Nombre del equipo (p. ej. Ventas)" required>
-    <button class="btn btn-primary">Crear equipo</button>
+    <button title="Agregar este equipo" class="btn btn-primary">Crear equipo</button>
   </form>
   <ul id="teamList" class="list"></ul>
 </section>
@@ -58,7 +59,7 @@
     <input name="password" type="password" placeholder="Contraseña (mín. 6)" minlength="6" required>
     <select name="team_id" class="team-select"></select>
     <select name="manager_id" class="manager-select"></select>
-    <button class="btn btn-primary">Agregar miembro</button>
+    <button title="Crear la cuenta de esta persona" class="btn btn-primary">Agregar miembro</button>
   </form>
   <div class="table-wrap">
   <table class="table"><thead><tr><th>Miembro y alias</th><th>Usuario</th><th>Pendientes</th><th>Equipo</th><th>Jefe directo</th><th>Asigna a todos</th><th>Puede asignar a</th><th>Estado</th><th></th></tr></thead>
@@ -78,7 +79,7 @@
   <form id="presetForm" class="inline-form">
     <input name="title" placeholder="Nombre de la tarea" required>
     <input name="description" placeholder="Descripción (opcional)">
-    <button class="btn btn-primary">Agregar</button>
+    <button title="Agregar a las tareas preestablecidas" class="btn btn-primary">Agregar</button>
   </form>
   <ul id="presetList" class="list"></ul>
 </section>
@@ -89,10 +90,10 @@
     <p id="transferInfo"></p>
     <label>Asignarlas a<select id="transferTo" required></select></label>
     <label class="toggle"><input type="checkbox" id="transferDeactivate" checked> <span id="transferDeactivateLabel">Quitarle el acceso después</span></label>
-    <p class="muted small">Las tareas “en proceso” regresan a “pendiente” para la nueva persona. Las completadas se quedan como están, para conservar el historial. Los procesos preestablecidos que sugerían a esta persona como responsable pasan a sugerir a la nueva.</p>
+    <p class="muted small">Las tareas “en proceso” regresan a “pendiente” para la nueva persona. Las completadas se quedan como están, para conservar el historial. Los procesos preestablecidos que sugerían a esta persona como responsable pasan a sugerir a la nueva. Las tareas que esta persona asignó a otros las revisará la cuenta de la empresa.</p>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-      <button type="submit" class="btn btn-primary">Transferir</button>
+      <button title="Pasar todas las tareas pendientes a esa persona" type="submit" class="btn btn-primary">Transferir</button>
     </div>
   </form>
 </dialog>
@@ -105,7 +106,7 @@
     <div class="field">
       <div class="field-head">
         <span class="field-label">Pasos</span>
-        <button type="button" class="btn btn-small btn-ghost" id="addStep">+ Agregar paso</button>
+        <button title="Agregar un paso al final" type="button" class="btn btn-small btn-ghost" id="addStep">+ Agregar paso</button>
       </div>
       <div id="editorSteps" class="editor-steps"></div>
       <datalist id="presetTitles"></datalist>
@@ -113,7 +114,7 @@
     <div class="field"><span class="field-label">Vista previa</span><div id="tplPreview" class="tpl-flow"></div></div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-      <button type="submit" class="btn btn-primary">Guardar proceso</button>
+      <button title="Guardar los pasos de este proceso" type="submit" class="btn btn-primary">Guardar proceso</button>
     </div>
   </form>
 </dialog>
