@@ -203,8 +203,8 @@ async function loadAccess() {
       el("td", {}, el("strong", { text: m.display }), el("div", { class: "muted small", text: m.name })),
       el("td", {}, el("select", { class: "compact", "aria-label": `Pedidos: ${m.name}`, onchange: (e) => save(m, { order_access: e.target.value }) },
         ...[["no", "Sin acceso"], ["ver", "Ver"], ["editar", "Ver y editar"]].map(([v, t]) => el("option", { value: v, text: t, selected: v === m.order_access })))),
-      check(m, "can_purchase", "Compras"), check(m, "can_adjust", "Ajustes"))));
-    if (!members.length) $("accessRows").append(el("tr", {}, el("td", { colspan: 4, class: "muted", text: "Primero agrega miembros en Administrar." })));
+      check(m, "can_purchase", "Compras"), check(m, "can_adjust", "Ajustes"), check(m, "can_documents", "Consultar documentos"))));
+    if (!members.length) $("accessRows").append(el("tr", {}, el("td", { colspan: 5, class: "muted", text: "Primero agrega miembros en Administrar." })));
   });
 }
 

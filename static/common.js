@@ -72,8 +72,8 @@ function el(tag, attrs = {}, ...children) {
 })();
 document.querySelectorAll("dialog [data-close]").forEach((b) => (b.title ||= "Cerrar sin guardar cambios"));
 
-// Inicios de sesión: botón para ver la contraseña que se está escribiendo.
-document.querySelectorAll(".auth-card input[type=password]").forEach((input) => {
+// Botón para ver la contraseña que se está escribiendo.
+function peekPassword(input) {
   const button = el("button", { type: "button", class: "peek-btn" });
   const show = (visible) => {
     input.type = visible ? "text" : "password";
@@ -99,15 +99,22 @@ document.querySelectorAll(".auth-card input[type=password]").forEach((input) => 
   input.form.addEventListener("submit", () => show(false)); // se envía oculta
   window.addEventListener("pageshow", () => show(false));
   show(false);
-});
+  return show;
+}
+document.querySelectorAll(".auth-card input[type=password]").forEach(peekPassword);
 
 function toast(msg, isError = false) {
   const t = document.getElementById("toast");
   t.textContent = msg;
   t.classList.toggle("toast-error", isError);
   t.hidden = false;
+  if (t.showPopover) { // capa superior: así se ve aunque haya una ventana abierta
+    t.popover = "manual";
+    if (t.matches(":popover-open")) t.hidePopover();
+    t.showPopover();
+  }
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => (t.hidden = true), 3000);
+  toast._t = setTimeout(() => { if (t.hidePopover && t.matches(":popover-open")) t.hidePopover(); t.hidden = true; }, 3500);
 }
 
 function formData(form) {

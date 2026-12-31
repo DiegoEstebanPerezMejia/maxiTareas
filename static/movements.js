@@ -17,15 +17,16 @@ const Movements = (() => {
     f.notes = el("textarea", { rows: 2, maxlength: 2000 });
     f.file = el("input", { type: "file", accept: ".xlsx,.csv,.txt", hidden: true, onchange: loadFile });
     const button = (text, title, onclick, cls = "btn-ghost") => el("button", { type: "button", class: `btn ${cls}`, title, onclick }, text);
-    f.save = button("Guardar", "Registrar el movimiento y actualizar existencias (Ctrl + G)", save, "btn-primary");
+    f.save = button("Guardar", "Registrar el movimiento; pide tu contraseña (Ctrl + G)", save, "btn-primary");
     const readonly = { readonly: true, tabindex: "-1" };
     dialog.append(
       el("div", { class: "mv-head" }, el("h2", { text: "Movimientos de almacén" }),
-        el("div", { class: "toolbar-group" }, f.save,
+        el("div", { class: "toolbar-group" },
+          (f.docs = el("a", { class: "btn btn-ghost", target: "_blank", href: "/empresa/pedidos#documentos", title: "Consultar los documentos generados, en otra pestaña", hidden: true }, "Documentos")), f.save,
           button("Cancelar", "Vaciar la ventana y empezar de nuevo", () => { if (!lines.length || confirm("¿Descartar lo capturado?")) reset(); }),
           button("Salir", "Cerrar la ventana sin guardar (Esc)", close))),
       el("div", { class: "mv-form" },
-        el("label", {}, "Tipo de movimiento", f.kind), field("document", "Documento", { maxlength: 60 }), field("reference", "Referencia", { maxlength: 60 }),
+        el("label", {}, "Tipo de movimiento", f.kind), field("document", "Documento", { ...readonly, class: "mv-number", "data-tip": "Se asigna solo. Si alguien guarda antes que tú, tomará el siguiente" }), field("reference", "Referencia", { maxlength: 60, placeholder: "Factura o remisión" }),
         field("date", "Fecha", { type: "date" }), field("user", "Capturó", readonly), field("register", "Caja", { maxlength: 20 }),
         field("supplier_code", "Proveedor", { maxlength: 40, onchange: fillSupplier }, "only-purchase"),
         field("supplier_name", "Nombre del proveedor", { maxlength: 150, list: "mvSuppliers" }, "only-purchase span-2"),
@@ -51,9 +52,25 @@ const Movements = (() => {
           field("t_ieps", "IEPS", readonly), field("t_iva", "IVA", readonly), field("fpgc", "FPGC", { inputmode: "decimal", oninput: renderTotals })),
         el("div", { class: "mv-totals" }, field("t_subtotal", "Subtotal", readonly),
           field("discount", "Descuento", { inputmode: "decimal", oninput: renderTotals }, "only-purchase"), field("t_total", "Total neto", { ...readonly, class: "strong" }))));
+    buildPassword();
     dialog.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
     dialog.addEventListener("keydown", keys);
     document.body.append(dialog);
+  }
+
+  // ---- contraseña: se pide en cada movimiento, justo antes de guardar
+  let hidePassword = () => {};
+  function buildPassword() {
+    f.password = el("input", { type: "password", autocomplete: "new-password", required: true });
+    f.passError = el("p", { class: "flash flash-error", role: "alert", hidden: true });
+    f.passInfo = el("p", { class: "muted" });
+    f.passOk = el("button", { type: "submit", class: "btn btn-primary", title: "Registrar el movimiento con tu contraseña" }, "Registrar");
+    f.passForm = el("form", { class: "form", method: "dialog", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); } },
+      el("h2", { text: "Confirma con tu contraseña" }), f.passInfo, el("label", {}, "Contraseña", f.password), f.passError,
+      el("div", { class: "dialog-actions" }, el("button", { type: "button", class: "btn btn-ghost", title: "Volver al movimiento sin guardarlo", onclick: () => f.passDialog.close() }, "Cancelar"), f.passOk));
+    f.passDialog = el("dialog", { class: "dialog dialog-small", "aria-label": "Confirma con tu contraseña", onclose: () => { f.password.value = ""; } }, f.passForm);
+    hidePassword = peekPassword(f.password);
+    document.body.append(f.passDialog);
   }
 
   async function open() {
@@ -66,6 +83,8 @@ const Movements = (() => {
     f.kind.replaceChildren(...cfg.kinds.map((k) => el("option", { value: k.key, text: `${k.label} (${letters[k.key]})` })));
     f.warehouse.replaceChildren(...cfg.warehouses.filter((w) => w.active).map((w) => el("option", { value: w.id, text: w.name })));
     dialog.querySelector("#mvSuppliers").replaceChildren(...cfg.suppliers.map((s) => el("option", { value: s.name, text: s.code })));
+    f.docs.hidden = !cfg.can_documents;
+    f.document.value = cfg.next_document;
     if (!lines.length) reset();
     dialog.showModal();
     f.kind.focus();
@@ -79,7 +98,8 @@ const Movements = (() => {
 
   function reset() {
     lines = [];
-    for (const name of ["document", "reference", "register", "supplier_code", "supplier_name", "notes", "discount", "fpgc"]) f[name].value = "";
+    f.document.value = cfg.next_document;
+    for (const name of ["reference", "register", "supplier_code", "supplier_name", "notes", "discount", "fpgc"]) f[name].value = "";
     f.date.value = cfg.today;
     f.user.value = cfg.user;
     f.message.replaceChildren();
@@ -106,31 +126,45 @@ const Movements = (() => {
   const searchSoon = debounce(() => { if (!current) search(); }, 200);
   function typing() { current = null; f.name.value = f.quantity.value = ""; searchSoon(); }
 
-  async function search() {
+  // Sugerencias mientras se escribe: claves que empiezan igual, que lo contienen o que se parecen.
+  async function search(missing = false) {
     const q = f.sku.value.trim();
-    if (q.length < 2) { f.results.hidden = true; return; }
+    if (!q) { f.results.hidden = true; return; }
     try {
-      const found = await lookup({ q });
+      const found = await lookup({ parecida: q });
       if (q !== f.sku.value.trim() || current) return; // ya se escribió otra cosa o se eligió
-      f.results.replaceChildren(...found.map((a) => el("button", { type: "button", title: `Elegir ${a.name}`, onclick: () => choose(a) },
-        el("strong", { text: a.sku }), ` ${a.name}`, el("span", { class: "muted", text: ` · ${quantityText(a.stock)}` }))));
-      f.results.hidden = !found.length;
+      showResults(found, q, missing);
     } catch (e) { toast(e.message, true); }
   }
 
-  // Enter en Artículo: clave exacta o, si la búsqueda da uno solo, ese.
+  // Resalta en el texto la parte que coincide con lo escrito.
+  function marked(text, q) {
+    const at = text.toLowerCase().indexOf(q.toLowerCase());
+    return at < 0 ? [text] : [text.slice(0, at), el("mark", { text: text.slice(at, at + q.length) }), text.slice(at + q.length)];
+  }
+
+  function showResults(found, q, missing) {
+    const option = (a) => el("button", { type: "button", title: `Elegir ${a.name}`, onclick: () => choose(a) },
+      el("strong", {}, ...marked(a.sku, q)), el("span", { class: "mv-result-name" }, ...marked(a.name, q)), el("span", { class: "muted", text: `Existencia: ${quantityText(a.stock)}` }));
+    const near = found.filter((a) => a.match === "parecida"), direct = found.filter((a) => a.match !== "parecida");
+    const head = (text) => el("div", { class: "mv-results-head", text });
+    f.results.replaceChildren(...[
+      missing || !direct.length ? head(near.length || direct.length ? `La clave “${q}” no existe. ¿Es alguna de estas?` : `No hay claves ni nombres parecidos a “${q}”.`) : null,
+      ...direct.map(option), direct.length && near.length ? head("Parecidas") : null, ...near.map(option)].filter(Boolean));
+    f.results.hidden = false;
+  }
+
+  // Enter en Artículo: solo la clave exacta entra directo; si no existe, se muestran las parecidas.
   async function findExact() {
     const q = f.sku.value.trim();
     if (!q) return;
     f.quantity.focus(); // la cantidad se puede ir tecleando mientras responde el servidor
     try {
-      let found = await lookup({ clave: q });
-      if (!found.length) found = await lookup({ q });
-      if (found.length === 1) choose(found[0]);
-      else {
-        f.sku.focus();
-        if (found.length) search(); else toast(`No existe el artículo ${q}.`, true);
-      }
+      const found = await lookup({ parecida: q });
+      if (found[0]?.match === "exacta") { choose(found[0]); return; }
+      f.sku.focus();
+      f.quantity.value = "";
+      showResults(found, q, true);
     } catch (e) { f.sku.focus(); toast(e.message, true); }
   }
 
@@ -234,29 +268,55 @@ const Movements = (() => {
     } catch (e) { toast(e.message, true); }
   }
 
-  async function save() {
+  function save() {
     if (!lines.length || f.save.disabled) return;
     if (current || f.sku.value.trim()) { toast("Termina el renglón que estás capturando (✓) o límpialo (✕).", true); return; }
-    f.save.disabled = true;
+    f.passInfo.textContent = `${cfg.user}, vas a registrar: ${f.kind.selectedOptions[0].textContent}, ${lines.length} ${lines.length === 1 ? "renglón" : "renglones"}, ${f.t_total.value}, en ${f.warehouse.selectedOptions[0].textContent}.`;
+    f.passError.hidden = true;
+    f.password.value = "";
+    hidePassword(false);
+    f.passDialog.showModal();
+    f.password.focus();
+  }
+
+  async function send() {
+    if (f.passOk.disabled) return;
+    f.passOk.disabled = true;
+    f.passError.hidden = true;
     try {
       const m = await api("/api/inventario/movimientos", { method: "POST", body: {
-        kind: f.kind.value, warehouse_id: f.warehouse.value, date: f.date.value,
-        ...Object.fromEntries(["document", "reference", "register", "supplier_code", "supplier_name", "notes", "discount", "fpgc"].map((k) => [k, f[k].value])),
+        password: f.password.value, kind: f.kind.value, warehouse_id: f.warehouse.value, date: f.date.value,
+        ...Object.fromEntries(["reference", "register", "supplier_code", "supplier_name", "notes", "discount", "fpgc"].map((k) => [k, f[k].value])),
         items: lines.map((l) => ({ product_id: l.article.id, quantity: String(l.quantity), unit: l.unit, factor: String(l.factor), cost: String(l.cost),
           iva_rate: String(l.iva_rate), ieps_rate: String(l.ieps_rate) })) } });
+      lines = []; // ya quedó guardado, aunque falle lo que sigue
+      f.passDialog.close();
       cfg = await api("/api/inventario/config");
       reset();
-      f.message.replaceChildren(el("p", { class: "flash", text: `${m.label} #${m.folio} guardada por ${money(m.total)}.` }));
+      f.message.replaceChildren(el("p", { class: "flash", role: "status" }, "Documento ", el("strong", { text: m.number }), ` registrado: ${m.label}${m.total ? ` por ${money(m.total)}` : ""}.`));
       onSaved.forEach((fn) => fn());
-    } catch (e) { toast(e.message, true); f.save.disabled = false; }
+    } catch (e) {
+      if (!f.passDialog.open) { toast(e.message, true); return; }
+      f.passError.textContent = e.message;
+      f.passError.hidden = false;
+      f.password.value = "";
+      f.password.focus();
+    } finally { f.passOk.disabled = false; }
+  }
+
+  // Siguiente o anterior sugerencia, saltando los encabezados de la lista.
+  function nearButton(node, side) {
+    do node = node[side]; while (node && node.tagName !== "BUTTON");
+    return node;
   }
 
   function keys(e) {
+    if (e.key === "Escape" && !f.results.hidden) { e.preventDefault(); f.results.hidden = true; f.sku.focus(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") { e.preventDefault(); save(); return; }
-    if (e.key === "ArrowDown" && e.target === f.sku && !f.results.hidden) { e.preventDefault(); f.results.querySelector("button").focus(); return; }
+    if (e.key === "ArrowDown" && e.target === f.sku && !f.results.hidden) { e.preventDefault(); f.results.querySelector("button")?.focus(); return; }
     if (f.results.contains(e.target) && ["ArrowDown", "ArrowUp"].includes(e.key)) {
       e.preventDefault();
-      (e.key === "ArrowDown" ? e.target.nextElementSibling : e.target.previousElementSibling || f.sku)?.focus();
+      (e.key === "ArrowDown" ? nearButton(e.target, "nextElementSibling") : nearButton(e.target, "previousElementSibling") || f.sku)?.focus();
       return;
     }
     if (e.key !== "Enter" || !e.target.matches("input, select")) return;

@@ -138,11 +138,11 @@ if (ACCESS.orders) {
 run(async () => {
   if (ACCESS.orders) { orderCfg = await api("/api/empresa/pedidos/config"); fillStatusFilter(); }
   if (ACCESS.admin) renderConfig();
-  setupTabs((tab) => ({ pedidos: () => loadOrders(), productos: () => loadProducts(), inventario: () => loadInventory(),
+  setupTabs((tab) => ({ pedidos: () => loadOrders(), productos: () => loadProducts(), inventario: () => loadInventory(), documentos: () => loadDocuments(),
     clientes: () => loadCustomers(), usuarios: () => loadAccess(), config: () => {} })[tab]());
 });
 // Pedidos nuevos sin recargar la página (sin interrumpir un diálogo ni una edición).
 setInterval(() => {
   const busy = document.hidden || document.querySelector("dialog[open]") || document.activeElement?.closest("#orderRows");
-  if (orderCfg && !busy && !document.querySelector('[data-panel="pedidos"]').hidden) loadOrders();
+  if (ACCESS.orders && orderCfg && !busy && !document.querySelector('[data-panel="pedidos"]').hidden) loadOrders();
 }, 30000);

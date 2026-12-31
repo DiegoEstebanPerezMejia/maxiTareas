@@ -457,28 +457,36 @@ button.dep-chip { cursor: pointer; font: inherit; font-size: 12px; }
 kbd { font: inherit; font-size: 12px; font-weight: 600; padding: 1px 6px; border: 1px solid #c5cede; border-bottom-width: 2px; border-radius: 5px; background: #f6f8fc; }
 
 /* ---------- Ventana de movimientos de almacén ---------- */
-.movement { width: min(1180px, 98vw); padding: 16px 20px; }
+.movement { width: min(1800px, 98vw); max-width: none; height: 96vh; max-height: none; padding: 18px 24px; }
 .movement[open] { display: flex; flex-direction: column; gap: 12px; }
 .movement:not(.is-purchase) .only-purchase { display: none; }
-.movement label { gap: 3px; font-size: 12.5px; } .movement input, .movement select, .movement textarea { padding: 6px 9px; }
+.movement label { gap: 4px; font-size: 14px; } .movement input, .movement select, .movement textarea { padding: 9px 11px; font-size: 16px; }
+.movement .mv-number { font-weight: 700; letter-spacing: .03em; }
 .movement input[readonly] { background: #f1f3f8; }
 .mv-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; } .mv-head h2 { margin: 0; }
 .mv-form { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px 12px; align-items: start; }
-.mv-entry { display: grid; grid-template-columns: 170px minmax(120px, 1fr) 84px 84px 100px 100px 84px; gap: 8px; align-items: end; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: #f6f8fc; }
-.is-purchase .mv-entry { grid-template-columns: 170px minmax(120px, 1fr) 84px 84px 100px 64px 64px 100px 84px; }
-.mv-entry-buttons { display: flex; gap: 6px; } .mv-entry-buttons .btn { padding: 6px 12px; }
+.mv-entry { display: grid; grid-template-columns: minmax(190px, .7fr) minmax(160px, 1fr) 110px 110px 130px 140px 104px; gap: 8px; align-items: end; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: #f6f8fc; }
+.is-purchase .mv-entry { grid-template-columns: minmax(190px, .7fr) minmax(160px, 1fr) 110px 110px 130px 84px 84px 140px 104px; }
+.mv-entry-buttons { display: flex; gap: 6px; } .mv-entry-buttons .btn { padding: 9px 15px; }
 .mv-search { position: relative; }
-.mv-results { position: absolute; top: 100%; left: 0; width: 420px; max-height: 260px; overflow: auto; z-index: 5; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(20,30,60,.18); }
-.mv-results button { display: block; width: 100%; text-align: left; font: inherit; font-size: 13px; padding: 8px 10px; border: none; border-bottom: 1px solid var(--border); background: none; cursor: pointer; }
+.mv-results { position: absolute; top: 100%; left: 0; width: min(720px, 80vw); max-height: 380px; overflow: auto; z-index: 5; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(20,30,60,.18); }
+.mv-results button { display: grid; grid-template-columns: minmax(110px, auto) 1fr auto; gap: 14px; width: 100%; text-align: left; font: inherit; font-size: 15px; padding: 10px 12px; border: none; border-bottom: 1px solid var(--border); background: none; cursor: pointer; }
 .mv-results button:hover, .mv-results button:focus { background: #e8eefc; outline: none; }
-.mv-grid { height: 230px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+.mv-results-head { padding: 8px 12px; font-size: 13px; font-weight: 600; color: #7a4b00; background: #fff8e6; border-bottom: 1px solid var(--border); }
+.mv-results mark { background: #ffe58a; color: inherit; border-radius: 3px; }
+.movement .mv-grid td { font-size: 15px; padding: 9px 10px; } .movement .mv-grid th { font-size: 12px; padding: 9px 10px; }
+.mv-grid { flex: 1 1 200px; min-height: 180px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
 .mv-grid th { position: sticky; top: 0; background: #eef1f7; }
 .mv-editing td { background: #e8eefc; }
-.mv-foot { display: grid; grid-template-columns: 1fr 190px 210px; gap: 20px; align-items: start; }
+.mv-foot { display: grid; grid-template-columns: 1fr 240px 270px; gap: 20px; align-items: start; }
 .mv-info { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 12px; } .mv-info > div { grid-column: 1 / -1; } .mv-info .flash { margin: 0; }
 .mv-totals { display: grid; gap: 6px; grid-column: 2; } .mv-totals:last-child { grid-column: 3; }
 .mv-totals label { grid-template-columns: 78px 1fr; align-items: center; } .mv-totals input { text-align: right; }
-.mv-totals .strong { font-weight: 700; font-size: 16px; }
+.mv-totals .strong { font-weight: 700; font-size: 20px; }
+.dialog-small { width: min(440px, 94vw); } .dialog-small p { margin: 0; }
+.doc-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.doc-filters { align-items: center; } .doc-filters #docSearch { flex-basis: 280px; } .doc-date { display: flex; align-items: center; gap: 6px; font-weight: 500; } .doc-date input { flex: none !important; }
+.toast[popover] { inset: auto auto 20px 50%; margin: 0; border: none; }
 
 /* ---------- Ayuda de los botones ---------- */
 .tooltip { position: fixed; z-index: 200; max-width: 280px; padding: 6px 10px; border-radius: 6px; background: #1d2433; color: #fff; font-size: 12.5px; font-weight: 500; line-height: 1.35; pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,.25); white-space: normal; text-align: left; text-transform: none; letter-spacing: 0; }
@@ -556,7 +564,8 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; padding: 1px 6px; border
 @media (max-width: 900px) {
   .mv-form { grid-template-columns: repeat(2, 1fr); }
   .mv-entry, .is-purchase .mv-entry { grid-template-columns: repeat(2, 1fr); }
-  .mv-results { width: 80vw; }
+  .movement { padding: 14px; } .movement[open] { display: grid; align-content: start; } .mv-grid { height: 260px; }
+  .mv-results { width: 84vw; } .mv-results button { grid-template-columns: 1fr auto; } .mv-result-name { grid-column: 1 / -1; grid-row: 2; }
   .mv-foot { grid-template-columns: 1fr; } .mv-totals, .mv-totals:last-child { grid-column: 1; }
   .form-grid { grid-template-columns: 1fr 1fr; }
   .view-switch .seg-btn { white-space: nowrap; flex: none; }
