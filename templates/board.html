@@ -6,9 +6,12 @@
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }}</span></div>
   <div class="topbar-right">
+    {% if access.inventory %}<button type="button" class="btn btn-ghost" data-movement title="Registrar una compra o un ajuste de inventario (Ctrl + M)">+ Movimiento</button>{% endif %}
+    {% if me and (access.orders or access.inventory) %}<a class="btn btn-ghost" title="Pedidos e inventario que puedes usar" href="{{ url_for('company_orders') }}">{{ "Pedidos" if access.orders else "Inventario" }}</a>{% endif %}
     {% if is_admin %}<a title="Ver pedidos, productos y clientes" class="btn btn-ghost" href="{{ url_for('company_orders') }}">Pedidos{% if new_orders %} <span class="count-badge" title="Pedidos por atender">{{ new_orders }}</span>{% endif %}</a>
     <a title="Miembros, equipos, estados y procesos" class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
-    <span class="who">{{ (me.alias or me.name) if me else 'Cuenta de empresa' }}</span>
+    {% if access.report %}<a class="btn btn-ghost" title="Tareas a tiempo y fuera de tiempo, con calificación" href="{{ url_for('performance_report') }}">Reporte</a>{% endif %}
+    <span id="myIcon"></span><span class="who">{{ (me.alias or me.name) if me else 'Cuenta de empresa' }}</span>
     <a title="Cerrar tu sesión" class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
 </header>
@@ -22,16 +25,20 @@
       <button type="button" class="seg-btn" title="Una tarea por renglón, como en una hoja de cálculo" data-view="lista" aria-pressed="false">Lista (vertical)</button>
     </div>
     <select id="teamFilter" class="compact" {% if not is_admin %}hidden{% endif %} aria-label="Filtrar por equipo"></select>
+    <select id="statusFilter" class="compact" aria-label="Filtrar por estado"></select>
     <label class="toggle"><input type="checkbox" id="showDone" checked> <span id="showDoneLabel">Mostrar completadas</span></label>
     <button type="button" class="btn btn-ghost btn-small" id="collapseAllBtn" title="Desplegar o comprimir todas las tarjetas de la línea de tiempo">Comprimir todas</button>
   </div>
   <div class="toolbar-group">
+    <button type="button" class="btn btn-ghost btn-toggle" id="onlyProcesses" aria-pressed="false" title="Mostrar solo las tareas que vienen de un proceso preestablecido">Solo procesos preestablecidos</button>
+    <button type="button" class="btn btn-ghost btn-toggle" id="filterProcesses" aria-pressed="false" title="Elegir qué procesos se muestran en las tres vistas">Filtrar procesos</button>
     <a title="Descargar un reporte con los filtros actuales" class="btn btn-ghost" id="pdfBtn" href="{{ url_for('export_pdf') }}">Descargar PDF</a>
     <button title="Crear de una vez las tareas de un proceso preestablecido" type="button" class="btn btn-ghost" id="newProcessBtn" hidden>+ Agregar proceso</button>
     <button title="Crear una o varias tareas y asignarlas" type="button" class="btn btn-primary" id="newTaskBtn">+ Asignar tarea</button>
   </div>
 </div>
 <div class="legend" id="legend" data-scope="{{ 'admin' if is_admin else 'member' }}"></div>
+<p id="overdueHint" class="hidden-hint overdue-hint small" hidden></p>
 <p id="reviewHint" class="hidden-hint small" hidden></p>
 <p id="hiddenHint" class="hidden-hint small" hidden></p>
 <div id="timeline" class="timeline" aria-live="polite"><p class="muted pad">Cargando…</p></div>
@@ -73,6 +80,8 @@
       <label>Título<input name="title" maxlength="200"></label>
     </div>
     <label>Detalles (opcional)<textarea name="description" rows="2" maxlength="2000" placeholder="Puedes mencionar con @usuario"></textarea></label>
+    <div id="taskDue" class="due-field"></div>
+    <div class="field"><span class="field-label">Etiquetas</span><div id="taskTags" class="chip-picker"></div></div>
     <div class="field">
       <div class="field-head">
         <span class="field-label">Mencionar / involucrar</span>
@@ -106,7 +115,7 @@
     <div class="field">
       <div class="field-head">
         <span class="field-label">Pasos y responsables</span>
-        <div class="field-tools">Asignar todos los pasos a <select id="bulkAssignee" class="compact"></select></div>
+        <div class="field-tools">Asignar todos los pasos a <select id="bulkAssignee" class="compact"></select> y la fecha <input type="date" id="bulkDue" class="compact" aria-label="Fecha de término para todos los pasos"></div>
       </div>
       <div id="stepRows" class="step-rows"></div>
     </div>
@@ -141,6 +150,8 @@
     <label>Detalles<textarea name="description" rows="3" maxlength="2000"></textarea></label>
     <label>Asignada a<select name="assigned_to" id="editAssignee" required></select></label>
     <p class="muted small" id="editHint"></p>
+    <div id="editDue" class="due-field"></div>
+    <div class="field"><span class="field-label">Etiquetas</span><div id="editTags" class="chip-picker"></div></div>
     <div class="field">
       <div class="field-head">
         <span class="field-label">Depende de <span class="muted small">(desmarca para quitar la dependencia)</span></span>
@@ -152,6 +163,22 @@
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
       <button title="Guardar los cambios de la tarea" type="submit" class="btn btn-primary">Guardar cambios</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Elegir qué procesos se ven -->
+<dialog id="filterDialog" class="dialog">
+  <form id="filterForm" method="dialog" class="form">
+    <h2>Filtrar procesos</h2>
+    <div class="field">
+      <div class="field-head"><span class="field-label">Mostrar</span><button type="button" class="link-btn" id="filterAll"></button></div>
+      <input type="search" id="filterSearch" class="compact" placeholder="Buscar proceso…">
+      <div id="filterList" class="dep-picker filter-picker"></div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="filterClear" title="Volver a mostrar todo">Quitar filtro</button>
+      <button type="submit" class="btn btn-primary" title="Mostrar solo lo marcado">Aplicar</button>
     </div>
   </form>
 </dialog>
@@ -169,13 +196,27 @@
   </form>
 </dialog>
 
-<!-- Detalle de una tarea: descripción completa y nota de la persona asignada -->
+<!-- Terminar, completar o aprobar con un comentario -->
+<dialog id="finishDialog" class="dialog">
+  <form id="finishForm" method="dialog" class="form">
+    <h2 id="finishTitle"></h2>
+    <p class="muted" id="finishTask"></p>
+    <label>Comentario (opcional)<textarea id="finishComment" rows="4" maxlength="2000"></textarea></label>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="submit" class="btn" id="finishOk" title="Confirmar; el comentario queda en el historial de la tarea"></button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Detalle de una tarea: descripción, notas y revisiones -->
 <dialog id="detailDialog" class="dialog">
   <div id="detailBody" class="form"></div>
 </dialog>
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='orders_common.js') }}"></script>
+{% if access.inventory %}<script src="{{ url_for('static', filename='movements.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='board.js') }}"></script>
 <script src="{{ url_for('static', filename='board_sheet.js') }}"></script>
 <script src="{{ url_for('static', filename='board_processes.js') }}"></script>

@@ -4,7 +4,9 @@
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }} · Administración</span></div>
   <div class="topbar-right">
+    <button type="button" class="btn btn-ghost" data-movement title="Registrar una compra o un ajuste de inventario (Ctrl + M)">+ Movimiento</button>
     <a title="Ver pedidos, productos y clientes" class="btn btn-ghost" href="{{ url_for('company_orders') }}">Pedidos{% if new_orders %} <span class="count-badge" title="Pedidos por atender">{{ new_orders }}</span>{% endif %}</a>
+    {% if access.report %}<a class="btn btn-ghost" title="Tareas a tiempo y fuera de tiempo, con calificación" href="{{ url_for('performance_report') }}">Reporte</a>{% endif %}
     <a title="Ir al tablero de tareas" class="btn btn-primary" href="{{ url_for('board') }}">Ver tablero</a>
     <a title="Cerrar tu sesión" class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
@@ -25,10 +27,27 @@
   <h2>Estados de las tareas</h2>
   <p class="muted small">Cambia cómo se llaman y de qué color se ven los estados. Solo esta cuenta puede cambiarlos. Aplica a todo el tablero, la vista de procesos y el PDF.</p>
   <div id="statusEditor" class="status-editor"></div>
+  <form id="statusForm" class="inline-form add-status">
+    <input name="label" placeholder="Nuevo estado (p. ej. En espera de material)" maxlength="30" required aria-label="Nombre del nuevo estado">
+    <span id="newStatusColor"></span>
+    <button title="Agregar este estado a las tareas de la empresa" class="btn btn-ghost">+ Agregar estado</button>
+  </form>
+  <p class="muted small">Un estado nuevo es una etapa de trabajo: la persona asignada lo elige mientras la tarea sigue abierta, antes de enviarla a revisión.</p>
   <div class="toolbar-group">
     <button title="Aplicar estos nombres y colores a toda la empresa" class="btn btn-primary" id="saveStatuses">Guardar estados</button>
     <button title="Volver a los nombres y colores originales" class="btn btn-ghost" id="resetStatuses">Restablecer valores originales</button>
   </div>
+</section>
+
+<section class="panel">
+  <h2>Etiquetas de las tareas</h2>
+  <p class="muted small">Sirven para marcar prioridad, área o lo que necesites. Quien asigna una tarea elige sus etiquetas.</p>
+  <form id="tagForm" class="inline-form add-status">
+    <input name="name" placeholder="Nombre de la etiqueta" maxlength="40" required>
+    <span id="newTagColor"></span>
+    <button title="Crear esta etiqueta" class="btn btn-primary">Agregar etiqueta</button>
+  </form>
+  <ul id="tagList" class="list"></ul>
 </section>
 
 <section class="panel">
@@ -105,7 +124,7 @@
     <label>Descripción (opcional)<input name="description" maxlength="2000"></label>
     <div class="field">
       <div class="field-head">
-        <span class="field-label">Pasos</span>
+        <span class="field-label">Pasos <span class="muted small">(arrastra ⠿ o usa las flechas para ordenarlos)</span></span>
         <button title="Agregar un paso al final" type="button" class="btn btn-small btn-ghost" id="addStep">+ Agregar paso</button>
       </div>
       <div id="editorSteps" class="editor-steps"></div>
@@ -119,4 +138,6 @@
   </form>
 </dialog>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='company_admin.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='orders_common.js') }}"></script>
+<script src="{{ url_for('static', filename='movements.js') }}"></script>
+<script src="{{ url_for('static', filename='company_admin.js') }}"></script>{% endblock %}

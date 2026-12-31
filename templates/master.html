@@ -3,7 +3,7 @@
 {% block header %}
 <header class="topbar topbar-master">
   <div class="brand"><span class="logo">★</span> {{ app_name }} · Cuenta maestra</div>
-  <div class="topbar-right"><a title="Cerrar la cuenta maestra" class="btn btn-ghost" href="{{ url_for('master_logout') }}">Salir</a></div>
+  <div class="topbar-right"><a title="Calificación de cada empresa" class="btn btn-ghost" href="{{ url_for('master_reports') }}">Reportes de rendimiento</a> <a title="Cerrar la cuenta maestra" class="btn btn-ghost" href="{{ url_for('master_logout') }}">Salir</a></div>
 </header>
 {% endblock %}
 {% block content %}
@@ -16,8 +16,20 @@
     <input name="password" type="password" placeholder="Contraseña (mín. 8)" minlength="8" required>
     <button title="Crear la cuenta de esta empresa" class="btn btn-primary">Crear empresa</button>
   </form>
-  <table class="table"><thead><tr><th>Empresa</th><th>Usuario</th><th>Miembros</th><th>Acceso</th><th></th></tr></thead>
-    <tbody id="companyRows"></tbody></table>
+  <p class="muted small"><strong>Pedir fecha de término:</strong> al activarla, ninguna tarea de esa empresa se puede asignar sin fecha. <strong>Quién ve el reporte:</strong> tú siempre lo ves; aquí eliges si también lo ve la cuenta de la empresa y cuáles de sus miembros.</p>
+  <div class="table-wrap"><table class="table"><thead><tr><th>Empresa</th><th>Usuario</th><th>Miembros</th><th>Acceso</th><th>Pedir fecha de término</th><th>Quién ve el reporte</th><th></th></tr></thead>
+    <tbody id="companyRows"></tbody></table></div>
+</section>
+
+<section class="panel">
+  <h2>Estados de los pedidos</h2>
+  <p class="muted small">Aparecen en el detalle de cada pedido, en este orden, para todas las empresas y sus clientes. Todo pedido empieza como “Recibido”. Marca “Terminado” en los que cierran el pedido (deja de verse como pendiente, en amarillo).</p>
+  <div id="stageRows" class="stage-rows"></div>
+  <div class="toolbar-group">
+    <button type="button" class="btn btn-ghost" id="addStage" title="Agregar un estado al final">+ Agregar estado</button>
+    <button type="button" class="btn btn-primary" id="saveStages" title="Aplicar estos estados a todas las empresas">Guardar estados</button>
+    <span class="small warn" id="stagesDirty" hidden>Hay cambios sin guardar.</span>
+  </div>
 </section>
 
 <section class="panel">
@@ -29,5 +41,17 @@
   </form>
   <ul id="presetList" class="list"></ul>
 </section>
+
+<dialog id="viewersDialog" class="dialog">
+  <form id="viewersForm" method="dialog" class="form">
+    <h2 id="viewersTitle"></h2>
+    <label class="toggle"><input type="checkbox" id="viewersCompany"> Cuenta de la empresa</label>
+    <div class="field"><span class="field-label">Miembros</span><div id="viewersMembers" class="dep-picker"></div></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="submit" class="btn btn-primary" title="Guardar quién puede ver el reporte de esta empresa">Guardar</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='master.js') }}"></script>{% endblock %}

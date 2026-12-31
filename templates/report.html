@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Reporte de rendimiento{% endblock %}
+{% block header %}
+<header class="topbar{% if master %} topbar-master{% endif %}">
+  <div class="brand"><span class="logo">{{ "★" if master else "✓" }}</span> {{ app_name }} <span class="brand-company">{{ "Reportes de rendimiento" if master else company.name ~ " · Reporte" }}</span></div>
+  <div class="topbar-right">
+    {% if master %}<a class="btn btn-ghost" title="Volver a la cuenta maestra" href="{{ url_for('master_panel') }}">Cuenta maestra</a>
+    <a class="btn btn-ghost" title="Cerrar la cuenta maestra" href="{{ url_for('master_logout') }}">Salir</a>
+    {% else %}<a class="btn btn-primary" title="Ir al tablero de tareas" href="{{ url_for('board') }}">Ver tablero</a>
+    <a class="btn btn-ghost" title="Cerrar tu sesión" href="{{ url_for('logout') }}">Salir</a>{% endif %}
+  </div>
+</header>
+{% endblock %}
+{% block content %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>Periodo</h2>
+    <div class="toolbar-group">
+      <select id="period" class="compact" aria-label="Periodo">
+        <option value="month">Este mes</option><option value="last">Mes pasado</option><option value="quarter">Últimos 3 meses</option>
+        <option value="year">Este año</option><option value="all">Todo</option><option value="custom">Elegir fechas…</option>
+      </select>
+      <span id="customDates" class="toolbar-group" hidden><input type="date" id="from" class="compact" aria-label="Desde"> a <input type="date" id="to" class="compact" aria-label="Hasta"></span>
+    </div>
+  </div>
+  <p class="muted small">El periodo se toma por la fecha de término de cada tarea.</p>
+  {% if master %}
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>Empresa</th><th>Calificación</th><th class="num">A tiempo</th><th class="num">Fuera de tiempo</th><th class="num">En plazo o en revisión</th><th class="num">Sin fecha</th><th></th></tr></thead>
+    <tbody id="companies"></tbody></table></div>
+  {% endif %}
+</section>
+<div id="report"></div>
+{% endblock %}
+{% block scripts %}<script>const MASTER = {{ master | tojson }};</script>
+<script src="{{ url_for('static', filename='report.js') }}"></script>{% endblock %}

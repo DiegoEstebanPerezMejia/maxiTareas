@@ -23,7 +23,7 @@
     <h2>Productos</h2>
     <input type="search" id="productSearch" placeholder="Buscar por clave o artículo…" aria-label="Buscar producto">
     <div class="table-wrap"><table class="table catalog">
-      <thead><tr><th>Clave</th><th>Artículo</th><th class="num">Precio</th><th>Cantidad</th><th></th></tr></thead>
+      <thead><tr><th>Clave</th><th>Artículo</th>{% if not customer.hide_prices %}<th class="num">Precio</th>{% endif %}<th>Cantidad</th><th></th></tr></thead>
       <tbody id="productRows"></tbody></table></div>
     <div id="productPager" class="pager"></div>
   </section>
@@ -32,17 +32,17 @@
     <h2>Tu pedido</h2>
     <div class="csv-box">
       <strong>¿Ya tienes una lista?</strong>
-      <p class="muted small">Sube un CSV con <strong>clave</strong> y <strong>cantidad</strong>, o descarga el catálogo, llena la columna “cantidad” y súbelo.</p>
+      <p class="muted small">Sube un Excel o CSV con <strong>clave</strong> y <strong>cantidad</strong>, o descarga el catálogo, llena la columna “cantidad” y súbelo.</p>
       <div class="toolbar-group">
-        <button title="Llenar el pedido desde un archivo con clave y cantidad" type="button" class="btn btn-ghost btn-small" id="csvBtn">Subir CSV</button>
-        <a title="Descargar los productos para llenar la cantidad" class="btn btn-ghost btn-small" href="{{ url_for('customer_catalog_csv') }}">Descargar catálogo</a>
-        <input type="file" id="csvFile" accept=".csv,.txt,text/csv" hidden>
+        <button title="Llenar el pedido desde un Excel o CSV con clave y cantidad" type="button" class="btn btn-ghost btn-small" id="csvBtn">Subir archivo</button>
+        <a title="Descargar los productos para llenar la cantidad" class="btn btn-ghost btn-small" href="{{ url_for('customer_catalog_xlsx') }}">Descargar catálogo</a>
+        <input type="file" id="csvFile" accept=".xlsx,.csv,.txt" hidden>
       </div>
       <div id="csvResult"></div>
     </div>
     <div id="cartLines" class="cart-lines"></div>
     <label>Notas del pedido (opcional)<textarea id="orderNotes" rows="2" maxlength="2000"></textarea></label>
-    <div class="cart-total"><span>Total</span><strong id="cartTotal">$0.00</strong></div>
+    {% if not customer.hide_prices %}<div class="cart-total"><span>Total</span><strong id="cartTotal">$0.00</strong></div>{% endif %}
     <button title="Mandar el pedido a la empresa" type="button" class="btn btn-primary btn-block" id="sendOrder" disabled>Enviar pedido</button>
     <button title="Quitar todos los productos" type="button" class="link-btn" id="clearCart" hidden>Vaciar pedido</button>
   </aside>
@@ -51,13 +51,13 @@
 <section data-panel="mios" class="panel" hidden>
   <h2>Mis pedidos</h2>
   <div class="table-wrap"><table class="table">
-    <thead><tr><th>Pedido</th><th>Fecha</th><th>Estado</th><th>Avance</th><th class="num">Total</th><th></th></tr></thead>
+    <thead><tr><th>Pedido</th><th>Fecha</th><th>Estado</th><th>Avance</th>{% if not customer.hide_prices %}<th class="num">Total</th>{% endif %}<th></th></tr></thead>
     <tbody id="orderRows"></tbody></table></div>
   <div id="orderPager" class="pager"></div>
 </section>
 {% endblock %}
 {% block scripts %}
-<script>const CUSTOMER_ID = {{ customer.id }};</script>
+<script>const CUSTOMER_ID = {{ customer.id }}, SHOW_PRICES = {{ (not customer.hide_prices) | tojson }};</script>
 <script src="{{ url_for('static', filename='orders_common.js') }}"></script>
 <script src="{{ url_for('static', filename='customer_orders.js') }}"></script>
 {% endblock %}

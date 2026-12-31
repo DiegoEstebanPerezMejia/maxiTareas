@@ -4,8 +4,11 @@
 <header class="topbar">
   <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }} · Pedidos</span></div>
   <div class="topbar-right">
-    <a title="Miembros, equipos, estados y procesos" class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>
+    {% if access.inventory %}<button type="button" class="btn btn-ghost" data-movement title="Registrar una compra o un ajuste de inventario (Ctrl + M)">+ Movimiento</button>{% endif %}
+    {% if access.admin %}<a class="btn btn-ghost" title="Miembros, equipos, estados y procesos" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
+    {% if access.report %}<a class="btn btn-ghost" title="Tareas a tiempo y fuera de tiempo, con calificación" href="{{ url_for('performance_report') }}">Reporte</a>{% endif %}
     <a title="Ir al tablero de tareas" class="btn btn-primary" href="{{ url_for('board') }}">Ver tablero</a>
+    {% if me %}<span class="who">{{ me.alias or me.name }}</span>{% endif %}
     <a title="Cerrar tu sesión" class="btn btn-ghost" href="{{ url_for('logout') }}">Salir</a>
   </div>
 </header>
@@ -13,13 +16,16 @@
 {% block content %}
 <div class="toolbar">
   <div class="view-switch" role="group" aria-label="Sección">
-    <button title="Pedidos recibidos y su avance" type="button" class="seg-btn" data-tab="pedidos" aria-pressed="true">Pedidos</button>
-    <button title="Catálogo y precios" type="button" class="seg-btn" data-tab="productos" aria-pressed="false">Productos</button>
-    <button title="Cuentas de clientes y su lista de precios" type="button" class="seg-btn" data-tab="clientes" aria-pressed="false">Clientes</button>
-    <button title="Proceso y nombre que llevan los pedidos" type="button" class="seg-btn" data-tab="config" aria-pressed="false">Configuración</button>
+    {% if access.orders %}<button type="button" class="seg-btn" title="Pedidos recibidos y su avance" data-tab="pedidos" aria-pressed="true">Pedidos</button>{% endif %}
+    {% if access.admin %}<button type="button" class="seg-btn" title="Catálogo y precios" data-tab="productos" aria-pressed="false">Productos</button>{% endif %}
+    {% if access.inventory %}<button type="button" class="seg-btn" title="Existencias, compras y ajustes" data-tab="inventario" aria-pressed="false">Inventario</button>{% endif %}
+    {% if access.admin %}<button type="button" class="seg-btn" title="Cuentas de clientes y su lista de precios" data-tab="clientes" aria-pressed="false">Clientes</button>
+    <button type="button" class="seg-btn" title="Quién puede ver y editar pedidos, comprar y ajustar" data-tab="usuarios" aria-pressed="false">Usuarios</button>
+    <button type="button" class="seg-btn" title="Proceso, precios y almacén de los pedidos" data-tab="config" aria-pressed="false">Configuración</button>{% endif %}
   </div>
 </div>
 
+{% if access.orders %}
 <section data-panel="pedidos" class="panel">
   <div class="panel-head">
     <h2>Pedidos</h2>
@@ -29,42 +35,98 @@
     </div>
   </div>
   <div class="table-wrap"><table class="table">
-    <thead><tr><th>Pedido</th><th>Cliente</th><th>Estado</th><th>Proceso</th><th>En línea de tiempo</th><th class="num">Total</th><th></th></tr></thead>
+    <thead><tr><th>Pedido</th><th>Cliente</th><th>Estado</th><th>Surtido</th><th>Proceso</th><th>En línea de tiempo</th><th class="num">Total</th><th></th></tr></thead>
     <tbody id="orderRows"></tbody></table></div>
   <div id="orderPager" class="pager"></div>
 </section>
 
+{% endif %}
+
+{% if access.inventory %}
+<section data-panel="inventario" class="panel" hidden>
+  <div class="panel-head">
+    <h2>Existencias</h2>
+    <div class="toolbar-group">
+      {% if access.admin %}<button type="button" class="btn btn-ghost btn-small" id="newWarehouse" title="Agregar otro almacén o tienda">+ Almacén</button>
+      <button type="button" class="btn btn-ghost btn-small" id="renameWarehouse" title="Cambiar el nombre del almacén elegido">Renombrar almacén</button>{% endif %}
+      <button type="button" class="btn btn-primary" data-movement title="Registrar una compra o un ajuste de inventario (Ctrl + M)">+ Movimiento</button>
+    </div>
+  </div>
+  <p class="muted small">Pulsa <kbd>Ctrl</kbd> + <kbd>M</kbd> para abrir la ventana de movimientos desde aquí o desde el tablero.</p>
+  <div class="inline-form">
+    <select id="stockWarehouse" aria-label="Almacén"></select>
+    <select id="stockLevel" aria-label="Existencia"><option value="">Todas las existencias</option><option value="con">Con existencia</option><option value="sin">En cero</option><option value="negativo">Negativas</option></select>
+    <input type="search" id="stockSearch" placeholder="Buscar por clave, artículo o familia…" aria-label="Buscar en inventario">
+  </div>
+  <div class="table-wrap"><table class="table table-tight">
+    <thead><tr><th>Clave</th><th>Artículo</th><th>Familia</th><th class="num">Existencia</th><th>Unidad</th><th class="num">Costo</th><th class="num">Valor</th></tr></thead>
+    <tbody id="stockRows"></tbody></table></div>
+  <div id="stockPager" class="pager"></div>
+  <div class="panel-head section-gap">
+    <h2>Movimientos</h2>
+    <select id="movementKind" class="compact" aria-label="Tipo de movimiento"></select>
+  </div>
+  <div class="table-wrap"><table class="table table-tight">
+    <thead><tr><th>Folio</th><th>Fecha</th><th>Tipo</th><th>Almacén</th><th>Proveedor / pedido</th><th>Documento</th><th>Capturó</th><th class="num">Total</th><th></th></tr></thead>
+    <tbody id="movementRows"></tbody></table></div>
+  <div id="movementPager" class="pager"></div>
+</section>
+{% endif %}
+
+{% if access.admin %}
 <section data-panel="productos" class="panel" hidden>
   <div class="panel-head">
     <h2>Productos</h2>
     <div class="toolbar-group">
-      <button title="Agregar o actualizar productos desde un archivo" type="button" class="btn btn-ghost" id="importBtn">Cargar CSV</button>
-      <button title="Dar de alta un producto a mano" type="button" class="btn btn-primary" id="newProduct">+ Nuevo producto</button>
-      <input type="file" id="importFile" accept=".csv,.txt,text/csv" hidden>
+      <button type="button" class="btn btn-ghost btn-danger" id="deleteSelected" title="Eliminar los productos marcados; pide confirmación" disabled>Eliminar seleccionados</button>
+      <button type="button" class="btn btn-ghost btn-danger" id="deleteAll" title="Eliminar todos los productos de la lista; pide confirmación">Eliminar todos</button>
+      <button type="button" class="btn btn-ghost" id="importBtn" title="Agregar o actualizar productos desde Excel o CSV">Cargar archivo</button>
+      <button type="button" class="btn btn-primary" id="newProduct" title="Dar de alta un producto a mano">+ Nuevo producto</button>
+      <input type="file" id="importFile" accept=".xlsx,.csv,.txt" hidden>
     </div>
   </div>
-  <p class="muted small">El CSV lleva 10 columnas en este orden: <strong>clave, artículo y {{ price_lists }} precios</strong>. Las claves que ya existen se actualizan.
-    <a href="{{ url_for('static', filename='ejemplo_productos.csv') }}" download>Descargar ejemplo</a>. Cada cliente ve solo el precio de su lista; un precio vacío o en cero oculta el producto a los clientes de esa lista.</p>
-  <input type="search" id="productSearch" placeholder="Buscar por clave o artículo…" aria-label="Buscar producto">
+  <p class="muted small">Sube un Excel (.xlsx) o CSV. Las columnas se reconocen por su nombre, en cualquier orden: clave, artículo, familia, subfamilia, categoría 1, categoría 2, tipo, costo y de 1 a {{ max_prices }} precios. Antes de guardar puedes corregir qué es cada columna.
+    Ejemplo: <a href="{{ url_for('static', filename='ejemplo_productos.xlsx') }}" download>Excel</a> · <a href="{{ url_for('static', filename='ejemplo_productos.csv') }}" download>CSV</a>. Un precio vacío o en cero oculta el producto a los clientes de esa lista.</p>
+  <input type="search" id="productSearch" placeholder="Buscar por clave, artículo, familia, categoría o tipo…" aria-label="Buscar producto">
   <div class="table-wrap"><table class="table table-tight">
-    <thead><tr><th>Clave</th><th>Artículo</th>{% for i in range(1, price_lists + 1) %}<th class="num">Precio {{ i }}</th>{% endfor %}<th></th></tr></thead>
+    <thead><tr id="productHead"></tr></thead>
     <tbody id="productRows"></tbody></table></div>
   <div id="productPager" class="pager"></div>
 </section>
 
 <section data-panel="clientes" class="panel" hidden>
-  <h2>Clientes</h2>
-  <p class="muted small">Tus clientes entran en <a href="{{ url_for('customer_login') }}">{{ url_for('customer_login', _external=True) }}</a> y solo ven el apartado de pedidos, con los precios de su lista.</p>
+  <div class="panel-head">
+    <h2>Clientes</h2>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-ghost" id="hidePrices" title="Ningún cliente verá precios ni totales">Ocultar precios a todos</button>
+      <button type="button" class="btn btn-ghost" id="showPrices" title="Todos los clientes verán los precios de su lista">Mostrar precios a todos</button>
+    </div>
+  </div>
+  <p class="muted small">Tus clientes entran en <a href="{{ url_for('customer_login') }}">{{ url_for('customer_login', _external=True) }}</a> y solo ven el apartado de pedidos. Si les ocultas los precios, pueden pedir cualquier producto activo sin ver precios ni totales; tú los sigues viendo.</p>
   <form id="customerForm" class="inline-form">
     <input name="name" placeholder="Nombre del cliente" maxlength="150" required>
     <input name="username" placeholder="Usuario (sin espacios)" pattern="[A-Za-z0-9._\-]+" autocapitalize="none" autocomplete="off" required>
     <input name="password" type="password" placeholder="Contraseña (mín. 6)" minlength="6" autocomplete="new-password" required>
-    <select name="price_list" aria-label="Lista de precios">{% for i in range(1, price_lists + 1) %}<option value="{{ i }}">Precio {{ i }}</option>{% endfor %}</select>
-    <button title="Crear la cuenta de este cliente" class="btn btn-primary">Agregar cliente</button>
+    <select name="price_list" id="customerPrice" aria-label="Lista de precios"></select>
+    <button class="btn btn-primary" title="Crear la cuenta de este cliente">Agregar cliente</button>
   </form>
   <div class="table-wrap"><table class="table">
-    <thead><tr><th>Cliente</th><th>Usuario</th><th>Lista de precios</th><th class="num">Pedidos</th><th>Acceso</th><th></th></tr></thead>
+    <thead><tr><th>Cliente</th><th>Usuario</th><th>Lista de precios</th><th>Ve precios</th><th class="num">Pedidos</th><th>Acceso</th><th></th></tr></thead>
     <tbody id="customerRows"></tbody></table></div>
+</section>
+
+<section data-panel="usuarios" class="panel" hidden>
+  <h2>Usuarios con acceso</h2>
+  <p class="muted small">Elige qué miembros del equipo ven o editan pedidos, y quién registra las compras y los ajustes del inventario. La cuenta de la empresa siempre puede todo.</p>
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>Miembro</th><th>Pedidos</th><th>Compras</th><th>Ajustes de inventario</th></tr></thead>
+    <tbody id="accessRows"></tbody></table></div>
+  <ul class="rules small">
+    <li><strong>Ver:</strong> consulta pedidos, precios y tickets.</li>
+    <li><strong>Ver y editar:</strong> además surte productos, cambia estados, asigna procesos y cancela.</li>
+    <li><strong>Compras:</strong> registra compras y puede recibir los faltantes de un pedido como tarea.</li>
+    <li><strong>Ajustes:</strong> registra entradas y salidas de inventario.</li>
+  </ul>
 </section>
 
 <section data-panel="config" class="panel" hidden>
@@ -82,19 +144,38 @@
     <label>Responsable general<select name="fallback_assignee_id" id="cfgFallback"></select></label>
     <p class="muted small">Hace los pasos que no tienen un responsable sugerido en el proceso.</p>
     <p class="flash flash-error" id="cfgWarning" hidden></p>
+    <hr>
+    <label>Almacén del que salen los pedidos<select name="warehouse_id" id="cfgWarehouse"></select></label>
+    <label class="toggle"><input type="checkbox" name="deduct_stock"> Descontar del inventario lo que se surte</label>
+    <hr>
+    <label>¿Cuántos precios manejas?<input name="price_count" id="cfgPriceCount" type="number" min="1" max="{{ max_prices }}" required></label>
+    <p class="muted small">Se ajusta solo al cargar un archivo. Puedes poner nombre a cada precio.</p>
+    <div class="price-grid" id="cfgPriceNames"></div>
     <div><button title="Aplicar a los pedidos nuevos" class="btn btn-primary">Guardar configuración</button></div>
   </form>
 </section>
 
-<dialog id="productDialog" class="dialog">
+{% endif %}
+
+{% if access.admin %}
+<dialog id="productDialog" class="dialog dialog-wide">
   <form id="productForm" method="dialog" class="form">
     <h2 id="productTitle">Nuevo producto</h2>
-    <label>Clave<input name="sku" maxlength="60" required></label>
-    <label>Artículo<input name="name" maxlength="250" required></label>
-    <div class="price-grid">{% for i in range(1, price_lists + 1) %}<label>Precio {{ i }}<input name="price{{ i }}" inputmode="decimal"></label>{% endfor %}</div>
+    <div class="form-grid">
+      <label>Clave<input name="sku" maxlength="60" required></label>
+      <label class="span-2">Artículo<input name="name" maxlength="250" required></label>
+      <label>Familia<input name="family" maxlength="120"></label>
+      <label>Subfamilia<input name="subfamily" maxlength="120"></label>
+      <label>Tipo<input name="kind" maxlength="120"></label>
+      <label>Categoría 1<input name="category1" maxlength="120"></label>
+      <label>Categoría 2<input name="category2" maxlength="120"></label>
+      <label>Unidad<input name="unit" maxlength="20" placeholder="PZA"></label>
+      <label>Costo<input name="cost" inputmode="decimal"></label>
+    </div>
+    <div class="price-grid" id="productPrices"></div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
-      <button title="Guardar este producto" type="submit" class="btn btn-primary">Guardar</button>
+      <button type="submit" class="btn btn-primary" title="Guardar este producto">Guardar</button>
     </div>
   </form>
 </dialog>
@@ -110,12 +191,14 @@
   </div>
 </dialog>
 
-<dialog id="processDialog" class="dialog">
+{% endif %}
+{% if access.orders == "editar" %}
+<dialog id="processDialog" class="dialog dialog-wide">
   <form id="processForm" method="dialog" class="form">
     <h2 id="processTitle">Proceso del pedido</h2>
     <label>Proceso preestablecido<select id="opTemplate" required></select></label>
     <label>Nombre del proceso<input id="opName" maxlength="150" required></label>
-    <div class="field"><span class="field-label">Responsables</span><div id="opSteps" class="step-rows"></div></div>
+    <div class="field"><span class="field-label">Responsables y fechas de término</span><div id="opSteps" class="step-rows"></div></div>
     <label class="toggle"><input type="checkbox" id="opTimeline"> Agregar a la línea de tiempo</label>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
@@ -123,8 +206,13 @@
     </div>
   </form>
 </dialog>
+{% endif %}
 {% endblock %}
 {% block scripts %}
+<script>const ACCESS = {{ access | tojson }}, MAX_PRICES = {{ max_prices }};</script>
 <script src="{{ url_for('static', filename='orders_common.js') }}"></script>
+{% if access.inventory %}<script src="{{ url_for('static', filename='movements.js') }}"></script>
+<script src="{{ url_for('static', filename='inventory.js') }}"></script>{% endif %}
+{% if access.admin %}<script src="{{ url_for('static', filename='company_catalog.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='company_orders.js') }}"></script>
 {% endblock %}
