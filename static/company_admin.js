@@ -84,8 +84,10 @@ function renderMembers() {
   const names = Object.fromEntries(members.map((m) => [m.id, m.display]));
   rows.replaceChildren(...members.map((m) => {
     const targets = m.can_assign_to.map((id) => names[id]);
+    const icon = el("button", { class: "icon-btn", title: "Cambiar el color de su icono", "aria-label": `Color del icono de ${m.name}`,
+      onclick: () => openPalette(icon, m.color, (color) => update(m, { color }), { none: "Color original" }) }, avatar(m, "avatar-sm"));
     return el("tr", { class: m.active ? "" : "row-inactive" },
-      el("td", {}, el("strong", { text: m.name }),
+      el("td", {}, el("div", { class: "member-cell" }, icon, el("strong", { text: m.name })),
         el("div", { class: "alias-edit" }, el("span", { class: "muted", text: "@" }),
           el("input", { class: "inline-input", value: m.alias, maxlength: 30, "aria-label": `Alias de ${m.name}`,
             onchange: (e) => update(m, { alias: e.target.value }) }))),
@@ -186,7 +188,7 @@ function renderOrg() {
     const kids = members.filter((k) => k.manager_id === m.id);
     return el("li", {},
       el("div", { class: "org-node" + (m.active ? "" : " org-inactive") },
-        el("div", { class: "avatar avatar-sm", text: m.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() }),
+        avatar(m, "avatar-sm"),
         el("div", {},
           el("div", { class: "org-name", text: `${m.display} · ${m.name}` }),
           el("div", { class: "muted small", text: (m.team_id ? teamName[m.team_id] : "Sin equipo") + (m.can_assign_all ? " · asigna a todos" : "") }))),
@@ -226,23 +228,23 @@ document.getElementById("presetForm").addEventListener("submit", async (ev) => {
 });
 
 // ---------------------------------------------------------------- estados (nombres y colores)
-const STATUS_ORDER = ["pendiente", "en_proceso", "revision", "correccion", "completada"];
 const STATUS_HINT = { pendiente: "Recién asignada", en_proceso: "Ya se está trabajando", revision: "Terminada, falta revisarla",
   correccion: "Hay que corregirla o cambió su nota", completada: "Aprobada" };
+const customHint = "Etapa de trabajo propia";
 let statusDraft = null;
 
 function renderStatusEditor(statuses) {
   statusDraft = JSON.parse(JSON.stringify(statuses));
   applyStatusTheme(statusDraft);
-  document.getElementById("statusEditor").replaceChildren(...STATUS_ORDER.map((k) => {
+  document.getElementById("statusEditor").replaceChildren(...Object.keys(statusDraft).map((k) => {
     const preview = el("span", { class: `badge badge-${k} status-preview`, text: statusDraft[k].label });
     return el("div", { class: "status-row" },
-      el("div", {}, el("strong", { class: "small", text: STATUS_HINT[k] }), el("div", {}, el("code", { text: k }))),
+      el("div", {}, el("strong", { class: "small", text: STATUS_HINT[k] || customHint })),
       el("input", { value: statusDraft[k].label, maxlength: 30, "aria-label": `Nombre del estado ${k}`,
         oninput: (e) => { statusDraft[k].label = e.target.value; preview.textContent = e.target.value || "—"; } }),
-      el("input", { type: "color", value: statusDraft[k].color, "aria-label": `Color del estado ${k}`,
-        oninput: (e) => { statusDraft[k].color = e.target.value; applyStatusTheme(statusDraft); } }),
-      preview);
+      colorButton(statusDraft[k].color, "Elegir color de la paleta", (color) => { statusDraft[k].color = color; applyStatusTheme(statusDraft); }),
+      preview,
+      statusDraft[k].custom ? el("button", { type: "button", class: "btn btn-small btn-link", title: "Eliminar este estado", onclick: () => deleteStatus(k) }, "Eliminar") : el("span"));
   }));
 }
 
@@ -254,8 +256,65 @@ document.getElementById("saveStatuses").addEventListener("click", async () => {
   } catch (e) { toast(e.message, true); }
 });
 
+// ---- estados propios: se agregan entre "en proceso" y la revisión
+let newStatusColor = "#7c3aed";
+document.getElementById("newStatusColor").replaceChildren(colorButton(newStatusColor, "Elegir color de la paleta", (color) => { newStatusColor = color; }));
+document.getElementById("statusForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    const c = await api("/api/empresa/estados", { method: "POST", body: { label: ev.target.elements.label.value, color: newStatusColor } });
+    ev.target.reset();
+    renderStatusEditor(c.statuses);
+    toast("Estado agregado");
+  } catch (e) { toast(e.message, true); }
+});
+async function deleteStatus(k) {
+  if (!confirm(`¿Eliminar el estado “${statusDraft[k].label}”? Las tareas que lo tengan pasan a “${statusDraft.en_proceso.label}”.`)) return;
+  try {
+    const c = await api(`/api/empresa/estados/${k}`, { method: "DELETE" });
+    renderStatusEditor(c.statuses);
+    toast(c.moved ? `Estado eliminado; ${c.moved} tarea${c.moved === 1 ? " cambió" : "s cambiaron"} de estado` : "Estado eliminado");
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- etiquetas de las tareas
+let tags = [];
+let newTagColor = "#d64545";
+document.getElementById("newTagColor").replaceChildren(colorButton(newTagColor, "Elegir color de la paleta", (color) => { newTagColor = color; }));
+async function loadTags() {
+  tags = await api("/api/empresa/etiquetas");
+  const patch = (t, body) => async () => {
+    try { await api(`/api/empresa/etiquetas/${t.id}`, { method: "PATCH", body }); } catch (e) { toast(e.message, true); }
+    loadTags();
+  };
+  document.getElementById("tagList").replaceChildren(...tags.map((t) => el("li", {},
+    el("div", { class: "toolbar-group" }, colorButton(t.color, "Elegir color de la paleta", (color) => patch(t, { color })()),
+      el("input", { class: "inline-input wide", value: t.name, maxlength: 40, "aria-label": `Nombre de la etiqueta ${t.name}`, onchange: (e) => patch(t, { name: e.target.value })() }), tagChip(t)),
+    el("button", { class: "btn btn-small btn-link", title: "Eliminar la etiqueta y quitarla de las tareas", onclick: async () => {
+      if (!confirm(`¿Eliminar la etiqueta “${t.name}”? Se quitará de todas las tareas que la tengan.`)) return;
+      try { await api(`/api/empresa/etiquetas/${t.id}`, { method: "DELETE" }); } catch (e) { toast(e.message, true); }
+      loadTags();
+    } }, "Eliminar"))));
+  if (!tags.length) document.getElementById("tagList").append(el("li", {}, el("span", { class: "muted", text: "Aún no hay etiquetas." }),
+    el("button", { class: "btn btn-small btn-ghost", title: "Crear Prioridad alta, media y baja", onclick: async () => {
+      try {
+        for (const [name, color] of [["Prioridad alta", "#d64545"], ["Prioridad media", "#f2c200"], ["Prioridad baja", "#1597b8"]])
+          await api("/api/empresa/etiquetas", { method: "POST", body: { name, color } });
+      } catch (e) { toast(e.message, true); }
+      loadTags();
+    } }, "Agregar etiquetas de prioridad")));
+}
+document.getElementById("tagForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    await api("/api/empresa/etiquetas", { method: "POST", body: { name: ev.target.elements.name.value, color: newTagColor } });
+    ev.target.reset();
+    await loadTags();
+  } catch (e) { toast(e.message, true); }
+});
+
 document.getElementById("resetStatuses").addEventListener("click", async () => {
-  if (!confirm("¿Volver a los nombres y colores originales de los estados?")) return;
+  if (!confirm("¿Volver a los nombres y colores originales? Los estados que agregaste se conservan.")) return;
   try {
     const c = await api("/api/empresa/config", { method: "PATCH", body: { reset_statuses: true } });
     renderStatusEditor(c.statuses);
@@ -317,7 +376,7 @@ function openTemplateEditor(t) {
   tplForm.elements.description.value = t ? t.description : "";
   editorSteps = t
     ? t.steps.map((s) => ({ title: s.title, description: s.description, default_assignee_id: s.default_assignee_id,
-        parallel: s.parallel, requires_previous: s.requires_previous }))
+        parallel: s.parallel, requires_previous: s.requires_previous, due_days: s.due_days }))
     : [{ title: "", description: "", default_assignee_id: null, parallel: false, requires_previous: true }];
   document.getElementById("presetTitles").replaceChildren(...presetCache.map((p) => el("option", { value: p.title })));
   renderEditorSteps();
@@ -330,20 +389,22 @@ function renderEditorSteps() {
   document.getElementById("editorSteps").replaceChildren(...editorSteps.map((s, i) => {
     if (i === 0 || !s.parallel) stage += 1;
     return el("div", { class: "editor-step" },
-      el("span", { class: "stage-badge", text: `Etapa ${stage}` }),
+      el("div", { class: "step-lead" }, dragHandle(), el("span", { class: "stage-badge", text: `Etapa ${stage}` })),
       el("div", { class: "inputs" },
         el("input", { value: s.title, placeholder: `Paso ${i + 1}: nombre`, list: "presetTitles", maxlength: 200, required: true,
           oninput: (e) => { s.title = e.target.value; renderPreview(); } }),
         el("input", { value: s.description || "", placeholder: "Detalles (opcional)", maxlength: 2000,
           oninput: (e) => { s.description = e.target.value; } }),
-        i > 0 ? el("div", { class: "step-opts" },
-          el("label", { class: "par" },
+        el("div", { class: "step-opts" },
+          el("label", { class: "par", title: "Días que tiene la persona desde que se agrega el proceso; de ahí sale su fecha de término" }, "Plazo",
+            el("input", { type: "number", min: 0, max: 3650, class: "due-days", value: s.due_days ?? "", placeholder: "—", oninput: (e) => { s.due_days = e.target.value; } }), "días"),
+          ...(i > 0 ? [el("label", { class: "par" },
             el("input", { type: "checkbox", checked: s.requires_previous !== false,
               onchange: (e) => { s.requires_previous = e.target.checked; renderPreview(); } }),
             "Espera al paso anterior"),
           el("label", { class: "par" },
             el("input", { type: "checkbox", checked: s.parallel, onchange: (e) => { s.parallel = e.target.checked; renderEditorSteps(); } }),
-            "En paralelo con el paso anterior")) : null),
+            "En paralelo con el paso anterior")] : []))),
       el("select", { "aria-label": "Responsable sugerido", onchange: (e) => { s.default_assignee_id = Number(e.target.value) || null; } },
         el("option", { value: "", text: "Responsable: quien lo agregue" }),
         ...members.filter((m) => m.active).map((m) => el("option", { value: m.id, text: `${m.display} (${m.name})`, selected: m.id === s.default_assignee_id }))),
@@ -361,10 +422,13 @@ function renderPreview() {
 }
 
 function moveStep(i, delta) {
-  const j = i + delta;
-  [editorSteps[i], editorSteps[j]] = [editorSteps[j], editorSteps[i]];
+  moveItem(editorSteps, i, i + delta);
   renderEditorSteps();
 }
+sortable(document.getElementById("editorSteps"), (from, to) => {
+  moveItem(editorSteps, from, to);
+  renderEditorSteps();
+});
 
 document.getElementById("addStep").addEventListener("click", () => {
   editorSteps.push({ title: "", description: "", default_assignee_id: null, parallel: false, requires_previous: true });
@@ -395,4 +459,5 @@ async function deleteTemplate(t) {
 
 loadAll().catch((e) => toast(e.message, true));
 loadPresets().catch((e) => toast(e.message, true));
+loadTags().catch((e) => toast(e.message, true));
 loadTemplates().catch((e) => toast(e.message, true));

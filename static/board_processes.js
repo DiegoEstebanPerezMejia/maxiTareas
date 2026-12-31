@@ -35,8 +35,8 @@ function groupTasks(tasks) {
     g.done = g.items.every((t) => t.status === "completada");
     g.name = g.process ? g.process.name : g.items[0].title;
   }
-  // Primero los que siguen en curso; dentro de cada bloque, en el orden en que empezaron.
-  list.sort((a, b) => (a.done - b.done) || (a.first - b.first));
+  // Arriba las tareas ligadas y abajo los procesos. Primero los que siguen en curso; dentro de cada bloque, en el orden en que empezaron.
+  list.sort((a, b) => ((a.kind === "process") - (b.kind === "process")) || (a.done - b.done) || (a.first - b.first));
   return { groups: list, singles };
 }
 
@@ -59,22 +59,21 @@ function levelsOf(items) {
 function renderProcesses() {
   const rowIds = new Set(rowsInScope().map((m) => m.id));
   const teamActive = !!teamFilter.value;
-  const { groups, singles } = groupTasks(state.tasks);
+  const { groups, singles } = groupTasks(state.tasks.filter(passesFilter));
   const visibleGroups = groups.filter((g) =>
-    g.items.some((t) => !t.context) &&
+    g.items.some((t) => !t.context) && g.items.some(matchesState) &&
     (!teamActive || g.items.some((t) => rowIds.has(t.assigned_to_id))) &&
-    (showDone.checked || !g.done));
+    (statusFilter.value || showDone.checked || !g.done));
   const looseTasks = singles.filter((t) => !t.context &&
-    (!teamActive || rowIds.has(t.assigned_to_id)) && (showDone.checked || t.status !== "completada"));
+    (!teamActive || rowIds.has(t.assigned_to_id)) && passesState(t));
 
   const list = el("div", { class: "proc-list" });
   processEl.replaceChildren(list);
   if (!visibleGroups.length && !looseTasks.length) {
     list.append(el("div", { class: "proc pad" },
-      el("p", { class: "muted", text: "No hay procesos para mostrar. Agrega un proceso preestablecido o liga tareas con “→ Siguiente paso”." })));
+      el("p", { class: "muted", text: statusFilter.value ? "Ninguna tarea está en ese estado." : "No hay procesos para mostrar. Agrega un proceso preestablecido o liga tareas con “→ Siguiente paso”." })));
     return;
   }
-  for (const g of visibleGroups) list.append(processSection(g));
   if (looseTasks.length) {
     list.append(el("section", { class: "proc", "data-key": "loose" },
       el("header", { class: "proc-head" },
@@ -84,6 +83,7 @@ function renderProcesses() {
         progressBlock(looseTasks)),
       el("div", { class: "proc-flow loose" }, ...looseTasks.map((t) => stepCard(t, new Set())))));
   }
+  for (const g of visibleGroups) list.append(processSection(g));
   requestAnimationFrame(() => processEl.querySelectorAll(".proc-flow[data-links]").forEach((flow) => {
     const g = visibleGroups.find((x) => x.key === flow.dataset.links);
     const svg = flow.querySelector(".proc-links");
@@ -118,9 +118,10 @@ function processSection(g) {
   }
 
   const flow = el("div", { class: "proc-flow", "data-links": g.key },
-    ...stages.filter(Boolean).map((col, i) => el("div", { class: "proc-stage" },
+    // Con un estado elegido se muestran solo sus tareas; el avance sigue contando el proceso completo.
+    ...stages.map((col, i) => col && col.some(matchesState) ? el("div", { class: "proc-stage" },
       el("div", { class: "stage-label", text: `Etapa ${i + 1}` }),
-      ...col.map((t) => stepCard(t, ids)))));
+      ...col.filter(matchesState).map((t) => stepCard(t, ids))) : null));
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.classList.add("proc-links");
   flow.append(svg);
@@ -140,14 +141,15 @@ function processSection(g) {
 function progressBlock(items) {
   const n = items.length;
   const count = (k) => items.filter((t) => t.status === k).length;
-  const done = count("completada"), doing = count("en_proceso");
+  const done = count("completada"), overdue = items.filter((t) => t.overdue).length;
   return el("div", { class: "proc-progress" },
     el("div", { class: "bar", title: `${done} de ${n} en “${statusLabel("completada")}”` },
       el("span", { class: "seg-completada", style: `width:${(100 * done) / n}%` }),
       el("span", { class: "seg-revision", style: `width:${(100 * count("revision")) / n}%` }),
-      el("span", { class: "seg-en_proceso", style: `width:${(100 * doing) / n}%` })),
+      ...STATUS_KEYS.filter((k) => k === "en_proceso" || state.statuses[k].custom).map((k) => el("span", { class: `seg-${k}`, style: `width:${(100 * count(k)) / n}%` }))),
     el("div", { class: "counts" },
-      ...STATUS_KEYS.filter((k) => !["revision", "correccion"].includes(k) || count(k)).map((k) => el("span", { title: statusLabel(k) }, el("i", { class: `dot dot-${k}` }), `${count(k)} ${statusLabel(k)}`)),
+      ...STATUS_KEYS.filter((k) => BASE_STATUSES.includes(k) || count(k)).map((k) => el("span", { title: statusLabel(k) }, el("i", { class: `dot dot-${k}` }), `${count(k)} ${statusLabel(k)}`)),
+      overdue ? el("span", { class: "count-overdue", text: `🚩 ${overdue} vencida${overdue === 1 ? "" : "s"}` }) : null,
       el("span", { class: "muted", text: `${Math.round((100 * done) / n)} %` })));
 }
 
@@ -155,27 +157,30 @@ function stepCard(t, groupIds) {
   const mine = t.assigned_to_id === meId();
   const external = t.depends_on.filter((d) => !groupIds.has(d));
   const card = el("article", {
-    class: `step step-${t.look}` + (t.context ? " step-context" : "") + (t.blocked ? " step-blocked" : ""),
+    class: `step step-${t.look}` + (t.context ? " step-context" : "") + (t.blocked ? " step-blocked" : "") + (t.overdue ? " task-overdue" : ""),
     "data-id": t.id,
   },
     el("div", { class: "step-top" },
       el("span", { class: "task-num", text: `#${t.id}` }),
       el("span", { class: `badge badge-${t.status}`, text: statusLabel(t.status) }),
-      changedTag(t),
+      overdueBadge(t), changedTag(t),
       t.blocked ? el("span", { title: "Bloqueada: espera a tareas previas", text: "🔒" }) : null,
       t.context ? el("span", { class: "tag", text: "Contexto" }) : null),
     el("button", { class: "step-detail-btn", title: "Ver detalle de la tarea", onclick: () => openDetail(t) }, "Ver detalle"),
     el("button", { class: "step-title", title: "Ver en la línea de tiempo", onclick: () => focusTask(t.id) }, t.title),
+    tagRow(t),
     t.description ? el("p", { class: "step-desc clamp-3", text: t.description }) : null,
     notePreview(t, "step-note clamp-2"),
     reviewPreview(t, "step-note"),
-    el("div", { class: "step-who" }, el("span", { class: "avatar avatar-xs", text: initials(personName(t.assigned_to_id)) }),
+    el("div", { class: "step-who" }, avatarOf(t),
       personName(t.assigned_to_id) + (mine ? " (tú)" : "")),
     el("div", { class: "step-meta", text: `Asignó ${t.created_by_name}` }),
+    dueLine(t),
     external.length ? el("div", { class: "step-ext", text: `Espera a ${external.map((d) => "#" + d).join(", ")} (fuera de este grupo)` }) : null,
   );
   if (!t.context) {
     const actions = el("div", { class: "step-actions" }, ...reviewButtons(t, "btn-xs"));
+    if (t.can_note) actions.append(el("button", { class: "btn btn-xs btn-ghost", title: "Dejar una nota en esta tarea", onclick: () => openDetail(t, { focusNote: true }) }, "+ Nota"));
     if (mine) actions.append(...statusButtons(t, "btn-xs", true));
     if (canEdit(t)) actions.append(el("button", { class: "btn btn-xs btn-ghost", title: "Cambiar nombre, detalles, responsable o dependencias", onclick: () => openEditDialog(t) }, "✎ Editar"));
     if (actions.childNodes.length) card.append(actions);

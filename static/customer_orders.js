@@ -44,14 +44,14 @@ async function refreshCart() {
 
 function renderCart() {
   cartLines.replaceChildren(...quoted.lines.map((ln) => el("div", { class: "cart-line" },
-    el("div", { class: "cart-name" }, el("strong", { text: ln.name }), el("div", { class: "muted small", text: `${ln.sku} · ${money(ln.price)}` })),
+    el("div", { class: "cart-name" }, el("strong", { text: ln.name }), el("div", { class: "muted small", text: ln.price === undefined ? ln.sku : `${ln.sku} · ${money(ln.price)}` })),
     el("input", { type: "number", min: "0", step: "any", value: ln.quantity, "aria-label": `Cantidad de ${ln.name}`,
       onchange: (e) => setQuantity(ln.id, e.target.value) }),
-    el("span", { class: "num", text: money(ln.subtotal) }),
+    el("span", { class: "num", text: SHOW_PRICES ? money(ln.subtotal) : "" }),
     el("button", { type: "button", class: "btn btn-xs btn-link", title: "Quitar", "aria-label": `Quitar ${ln.name}`,
       onclick: () => setQuantity(ln.id, 0) }, "✕"))));
-  if (!quoted.lines.length) cartLines.append(el("p", { class: "muted small", text: "Agrega productos del catálogo o sube un CSV." }));
-  document.getElementById("cartTotal").textContent = money(quoted.total);
+  if (!quoted.lines.length) cartLines.append(el("p", { class: "muted small", text: "Agrega productos del catálogo o sube un archivo." }));
+  if (SHOW_PRICES) document.getElementById("cartTotal").textContent = money(quoted.total);
   document.getElementById("clearCart").hidden = !quoted.lines.length;
   sendBtn.disabled = !quoted.lines.length;
   goCart.hidden = !quoted.lines.length;
@@ -78,7 +78,7 @@ async function loadProducts(page = 1) {
         refreshCart();
       };
       qty.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
-      return el("tr", {}, el("td", { text: p.sku }), el("td", {}, p.name, el("div", { class: "muted small only-mobile", text: p.sku })), el("td", { class: "num", text: money(p.price) }),
+      return el("tr", {}, el("td", { text: p.sku }), el("td", {}, p.name, el("div", { class: "muted small only-mobile", text: p.sku })), SHOW_PRICES ? el("td", { class: "num", text: money(p.price) }) : null,
         el("td", {}, qty), el("td", { class: "right" }, el("button", { type: "button", class: "btn btn-small btn-primary", title: "Agregar esta cantidad a tu pedido", onclick: add }, "Agregar")));
     }));
     if (!data.items.length) productRows.append(el("tr", {}, el("td", { colspan: 5, class: "muted",
@@ -136,10 +136,10 @@ async function loadOrders(page = 1) {
   try {
     const data = await api(`/api/cliente/pedidos?page=${page}`);
     const rows = document.getElementById("orderRows");
-    rows.replaceChildren(...data.items.map((o) => el("tr", {},
-      el("td", {}, el("strong", { text: `#${o.folio}` })), el("td", { text: orderDate(o.created_at) }), el("td", {}, orderPill(o.status)),
+    rows.replaceChildren(...data.items.map((o) => el("tr", { class: `order-row-${o.status}` },
+      el("td", {}, el("strong", { text: `#${o.folio}` })), el("td", { text: orderDate(o.created_at) }), el("td", {}, orderPill(o)),
       el("td", { class: "muted", text: o.progress && o.status !== "cancelado" ? `${o.progress.done} de ${o.progress.total} pasos` : "—" }),
-      el("td", { class: "num", text: money(o.total) }),
+      SHOW_PRICES ? el("td", { class: "num", text: o.total === undefined ? "—" : money(o.total) }) : null,
       el("td", { class: "right" }, el("button", { class: "btn btn-small btn-ghost", title: "Ver los productos de este pedido", onclick: () => openOrder(o.id) }, "Ver")))));
     if (!data.items.length) rows.append(el("tr", {}, el("td", { colspan: 6, class: "muted", text: "Aún no tienes pedidos." })));
     renderPager(document.getElementById("orderPager"), data, loadOrders);
