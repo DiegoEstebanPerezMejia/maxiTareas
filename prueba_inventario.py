@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from openpyxl import Workbook, load_workbook  # noqa: E402
 
 from app import app  # noqa: E402
+from models import document_number  # noqa: E402
 
 H = {"X-Requested-With": "fetch"}
 P, E, K, INV = "/api/empresa/productos", "/api/empresa/pedidos", "/api/empresa/clientes", "/api/inventario"
@@ -117,7 +118,7 @@ ok(riv.get(f"/api/pedidos/{o1['id']}").status_code == 404, "otra empresa no ve e
 ok(ana.get(INV + "/config").status_code == 403 and [k["key"] for k in caro.get(INV + "/config").json["kinds"]] == ["compra"], "compras solo para quien tiene permiso")
 wh = adm.get(INV + "/config").json["warehouses"][0]["id"]
 MV = INV + "/movimientos"
-buy = {"kind": "compra", "warehouse_id": wh, "date": "2026-12-28", "document": "F-10", "supplier_code": "P1", "supplier_name": "Refresquera",
+buy = {"kind": "compra", "warehouse_id": wh, "date": "2026-12-28", "document": "F-10", "supplier_code": "P1", "supplier_name": "Refresquera", "password": "secreto1",
        "discount": "24", "fpgc": "1.50", "items": [
            {"product_id": prod["001"]["id"], "quantity": "2", "unit": "CAJA", "factor": "12", "cost": "120", "iva_rate": "16", "ieps_rate": "8"}]}
 r = caro.post(MV, json=buy, headers=H)
@@ -126,12 +127,47 @@ ok(r.status_code == 201 and (r.json["subtotal"], r.json["ieps"], r.json["iva"], 
 stock = lambda sku: {p["sku"]: p["stock"] for p in adm.get(INV + "/existencias").json["items"]}[sku]  # noqa: E731
 ok(stock("001") == 24, "2 cajas de 12 suman 24 piezas")
 ok(caro.post(MV, json={**buy, "kind": "salida"}, headers=H).status_code == 403, "quien compra no ajusta")
-adj = lambda kind, n: adm.post(MV, json={"kind": kind, "warehouse_id": wh, "date": "2026-12-28", "items": [{"product_id": prod["001"]["id"], "quantity": n, "factor": "1"}]}, headers=H)  # noqa: E731
+adj = lambda kind, n: adm.post(MV, json={"kind": kind, "warehouse_id": wh, "date": "2026-12-28", "password": "clave1234", "items": [{"product_id": prod["001"]["id"], "quantity": n, "factor": "1"}]}, headers=H)  # noqa: E731
 ok(adj("entrada", "1").status_code == 201 and adj("salida", "5").status_code == 201 and stock("001") == 20, "ajuste de entrada y de salida")
 ok(adj("salida", "21").status_code == 409 and stock("001") == 20, "una salida no puede dejar existencia negativa")
 ok(adj("salida", "-1").status_code == 400 and adj("salida", "0").status_code == 400, "cantidades inválidas rechazadas")
-ok(riv.post(MV, json=buy, headers=H).status_code == 400, "otra empresa no usa este almacén")
+ok(riv.post(MV, json={**buy, "password": "clave1234"}, headers=H).status_code == 400, "otra empresa no usa este almacén")
 ok(adm.get(MV + "?tipo=compra").json["items"][0]["supplier_name"] == "Refresquera", "historial con proveedor")
+docs = adm.get(MV).json["items"]
+ok([d["number"] for d in docs] == ["T001-0003", "T001-0002", "T001-0001"] and adm.get(INV + "/config").json["next_document"] == "T001-0004", "número de documento consecutivo")
+ok([document_number(n) for n in (9999, 10000, 19998, 19999)] == ["T001-9999", "T002-0001", "T002-9999", "T003-0001"], "después de T001-9999 sigue T002-0001")
+ok(caro.post(MV, json={**buy, "password": "otra"}, headers=H).status_code == 403 and caro.post(MV, json={**buy, "password": ""}, headers=H).status_code == 403
+   and caro.post(MV, json={**buy, "password": "clave1234"}, headers=H).status_code == 403 and stock("001") == 20, "sin su propia contraseña no se registra")
+ok(caro.post(MV, json={**buy, "document": "INVENTADO"}, headers=H).json["number"] == "T001-0004", "con su contraseña sí, y nadie elige el número")
+adj("salida", "24")
+for _ in range(5):
+    r = beto.post(MV, json={**buy, "password": "mal"}, headers=H)
+ok("permiso" in r.json["error"], "sin permiso no se llega a pedir contraseña")
+adm.patch(f"{PM}{ids['beto']}", json={"can_adjust": True}, headers=H)
+for _ in range(5):
+    beto.post(MV, json={**buy, "kind": "entrada", "password": "mal"}, headers=H)
+ok("15 minutos" in beto.post(MV, json={**buy, "kind": "entrada"}, headers=H).json["error"], "cinco contraseñas incorrectas bloquean 15 minutos")
+ok(client("beto", "secreto1").get("/tablero").status_code == 200, "ese bloqueo no impide iniciar sesión")
+adm.patch(f"{PM}{ids['beto']}", json={"can_adjust": False}, headers=H)
+
+# ---------------------------------------------------------------- documentos
+first = docs[-1]["id"]
+ok(caro.get(MV).status_code == 403 and caro.get(f"{MV}/{first}").status_code == 403 and caro.get(f"/empresa/documentos/{first}.pdf").status_code != 200, "hacer movimientos no da acceso a los documentos")
+adm.patch(f"{PM}{ids['ana']}", json={"can_documents": True}, headers=H)
+ok(ana.get(MV).json["total"] == 5 and ana.get(f"/empresa/documentos/{first}.pdf").data[:4] == b"%PDF" and ana.post(MV, json=buy, headers=H).status_code == 403, "consultar no permite hacer movimientos")
+ok(riv.get(f"{MV}/{first}").status_code == 404 and riv.get(MV).json["total"] == 0, "otra empresa no ve los documentos")
+hits = lambda **k: [d["number"] for d in ana.get(MV, query_string=k).json["items"]]  # noqa: E731
+ok(hits(q="t001-0002") == ["T001-0002"] and hits(q="refresquera") == ["T001-0004", "T001-0001"], "buscar por número y por proveedor")
+ok(len(hits(q="Refresco")) == 5 and hits(usuario=ids["caro"]) == ["T001-0004", "T001-0001"] and len(hits(usuario=0)) == 3, "buscar por artículo y por usuario")
+ok(hits(desde="2026-12-29") == [] and len(hits(hasta="2026-12-28")) == 5 and ana.get(MV + "?desde=ayer").status_code == 400, "filtro por fechas")
+
+# ---------------------------------------------------------------- claves parecidas
+near = lambda q: [(a["sku"], a["match"]) for a in caro.get(INV + "/articulos", query_string={"parecida": q}).json]  # noqa: E731
+ok(near("001")[0] == ("001", "exacta") and near("10")[0] == ("1002", "clave"), "clave exacta y claves que empiezan igual")
+ok(near("1020") == [("1002", "parecida")] and near("1003") == [("1002", "parecida")], "clave con números cambiados")
+ok(near("refesco")[0] == ("001", "parecida") and near("papas")[0] == ("1002", "nombre"), "por nombre, aun con un error de dedo")
+ok(near("zzzz") == [] and near("%") == [] and ana.get(INV + "/articulos?parecida=001").status_code == 403, "sin parecidos no inventa; pide permiso")
+
 w2 = adm.post(INV + "/almacenes", json={"name": "Bodega"}, headers=H)
 ok(w2.status_code == 201 and beto.post(INV + "/almacenes", json={"name": "X"}, headers=H).status_code == 403, "varios almacenes, solo la empresa los crea")
 

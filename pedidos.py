@@ -442,11 +442,13 @@ def register(app, core):
         admin = getattr(g, "is_admin", False)
         return {"access": {"admin": admin, "orders": order_access() if member or admin else None,
                            "inventory": bool(admin or (member and (member.can_purchase or member.can_adjust))),
+                           "documents": bool(admin or (member and member.can_documents)),
                            "report": bool((admin and g.company.report_admin) or (member and member.can_report))}}
 
     @app.get("/empresa/pedidos")
     def company_orders():
-        if not g.company or not (order_access() or (g.member and (g.member.can_purchase or g.member.can_adjust))):
+        if not g.company or not (order_access() or (g.member and (
+                g.member.can_purchase or g.member.can_adjust or g.member.can_documents))):
             return core.deny("No tienes permiso para ver pedidos.", 403, "board" if g.member else "login")
         return render_template("company_orders.html", company=g.company, me=g.member, max_prices=PRICE_LISTS)
 
@@ -658,7 +660,7 @@ def register(app, core):
             if data["order_access"] not in ("no", "ver", "editar"):
                 abort(400, "Permiso inválido.")
             member.order_access = data["order_access"]
-        for key in ("can_purchase", "can_adjust"):
+        for key in ("can_purchase", "can_adjust", "can_documents"):
             if key in data:
                 setattr(member, key, bool(data[key]))
         db.session.commit()

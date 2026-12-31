@@ -182,6 +182,7 @@ class Member(PasswordMixin, db.Model):
     order_access = db.Column(db.String(10), nullable=False, default="no")  # no | ver | editar
     can_purchase = db.Column(db.Boolean, nullable=False, default=False)  # compras de inventario
     can_adjust = db.Column(db.Boolean, nullable=False, default=False)  # ajustes de entrada y salida
+    can_documents = db.Column(db.Boolean, nullable=False, default=False)  # consultar documentos de almacén
     can_report = db.Column(db.Boolean, nullable=False, default=False)  # ver el reporte; lo da la cuenta maestra
     color = db.Column(db.String(7), nullable=True)  # color de su icono con iniciales
     # Apodo visible en el tablero y usado para @menciones (único dentro de la empresa).
@@ -203,7 +204,8 @@ class Member(PasswordMixin, db.Model):
                 "manager_id": self.manager_id, "can_assign_all": self.can_assign_all}
         if include_login:  # el usuario de acceso solo lo ve la cuenta de la empresa
             data.update(username=self.username, order_access=self.order_access,
-                        can_purchase=self.can_purchase, can_adjust=self.can_adjust)
+                        can_purchase=self.can_purchase, can_adjust=self.can_adjust,
+                        can_documents=self.can_documents)
         return data
 
 
@@ -563,6 +565,10 @@ class Stock(db.Model):
     quantity = db.Column(db.Numeric(16, 3), nullable=False, default=0)
 
 
+def document_number(folio: int) -> str:
+    return f"T{(folio - 1) // 9999 + 1:03d}-{(folio - 1) % 9999 + 1:04d}"
+
+
 class StockMovement(db.Model):
     """Movimiento de almacén: compra, ajuste de entrada o salida, o surtido de un pedido."""
     __tablename__ = "stock_movements"
@@ -576,7 +582,7 @@ class StockMovement(db.Model):
     warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id", ondelete="CASCADE"), nullable=False)
     order_id = db.Column(db.Integer, db.ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
     moved_on = db.Column(db.Date, nullable=False)
-    document = db.Column(db.String(60), default="")
+    document = db.Column(db.String(60), default="")  # texto libre de versiones anteriores
     reference = db.Column(db.String(60), default="")
     register = db.Column(db.String(20), default="")  # caja
     supplier_code = db.Column(db.String(40), default="")
@@ -590,6 +596,12 @@ class StockMovement(db.Model):
     total = db.Column(db.Numeric(16, 2), nullable=False, default=0)
     by_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)  # None = empresa
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, index=True)
+
+    @property
+    def number(self) -> str:
+        """Número de documento: T001-0001 ... T001-9999, T002-0001... Sale del folio, así que es
+        consecutivo, no se repite y también lo tienen los movimientos anteriores."""
+        return document_number(self.folio)
 
     warehouse = db.relationship("Warehouse")
     order = db.relationship("Order")
@@ -757,6 +769,7 @@ NEW_COLUMNS = [
     ("order_items", "stock_taken", "NUMERIC(14, 3) NOT NULL DEFAULT 0"),
     ("companies", "require_due", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("companies", "report_admin", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("members", "can_documents", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("members", "can_report", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("members", "color", "VARCHAR(7)"),
     ("tasks", "due_on", "DATE"),
@@ -772,6 +785,7 @@ def migrate() -> None:
             conn.execute(text("SELECT pg_advisory_xact_lock(7291403)"))
         db.metadata.create_all(bind=conn)
         insp = inspect(conn)
+        had_documents = "can_documents" in {c["name"] for c in insp.get_columns("members")}
         for table, column, ddl in NEW_COLUMNS:
             existing = {c["name"] for c in insp.get_columns(table)}
             if column not in existing:
@@ -779,6 +793,8 @@ def migrate() -> None:
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_members_login_number ON members (login_number)"))
         # Miembros de versiones anteriores: su alias inicial es su usuario.
         conn.execute(text("UPDATE members SET alias = username WHERE alias IS NULL"))
+        if not had_documents:  # quien ya veía el historial de movimientos lo conserva
+            conn.execute(text("UPDATE members SET can_documents = TRUE WHERE can_purchase OR can_adjust"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tasks_due_on ON tasks (due_on)"))
         # La nota única de cada tarea pasa a ser la primera de su lista de notas.
         conn.execute(text("INSERT INTO task_notes (task_id, by_id, text, created_at) "

@@ -549,3 +549,49 @@ def build_report_pdf(report, tz_name) -> bytes:
     else:
         story.append(Paragraph("Ninguna.", small))
     return render_document(story, report["company"]["name"], "Maxitareas", "Reporte de rendimiento", now, tz)
+
+
+def build_movement_pdf(m, company_name, tz_name) -> bytes:
+    """Documento de un movimiento de almacén."""
+    tz, now = ZoneInfo(tz_name), datetime.now(timezone.utc)
+    base = ParagraphStyle("base", fontName="Helvetica", fontSize=9, leading=12, textColor=TEXT)
+    small = ParagraphStyle("small", parent=base, fontSize=8, leading=10.5, textColor=MUTED)
+    right = ParagraphStyle("right", parent=base, alignment=2)
+    head = ParagraphStyle("head", parent=small, alignment=2)
+    h1 = ParagraphStyle("h1", parent=base, fontName="Helvetica-Bold", fontSize=17, leading=21, spaceAfter=4)
+
+    def money(value):
+        return f"${value:,.2f}"
+
+    def amount(value):
+        return f"{value:,.3f}".rstrip("0").rstrip(".")
+
+    supplier = " - ".join(x for x in (m["supplier_code"], m["supplier_name"]) if x)
+    facts = [("Fecha", fmt_day(datetime.fromisoformat(m["date"]).date())), ("Almacén", m["warehouse"]),
+             ("Registró", f"{m['by']}, {fmt_dt(datetime.fromisoformat(m['created_at']), tz)}"), ("Proveedor", supplier),
+             ("Pedido", f"#{m['order_folio']}" if m["order_folio"] else ""), ("Referencia", m["reference"]),
+             ("Documento del proveedor", m["document"]), ("Caja", m["register"]), ("Observaciones", m["notes"])]
+    story = [Paragraph(f"{para_text(m['label'])} {m['number']}", h1)]
+    story += [Paragraph(f"<b>{label}:</b> {para_text(value)}", base) for label, value in facts if value]
+    story.append(Spacer(1, 10))
+    purchase = m["kind"] == "compra"
+    titles = ["Clave", "Artículo", "Cantidad", "Unidad", "Costo", "Importe"] + (["IEPS %", "IVA %"] if purchase else []) + ["Existencia final"]
+    rows = [[Paragraph(f"<b>{t}</b>", small if t in ("Clave", "Artículo", "Unidad") else head) for t in titles]]
+    for i in m["items"]:
+        unit = i["unit"] if i["factor"] == 1 else f"{i['unit']} x {amount(i['factor'])}"
+        rows.append([Paragraph(para_text(i["sku"]), base), Paragraph(para_text(i["name"]), base),
+                     Paragraph(amount(i["quantity"]), right), Paragraph(para_text(unit), base),
+                     Paragraph(money(i["cost"]), right), Paragraph(money(i["amount"]), right)]
+                    + ([Paragraph(amount(i["ieps_rate"]), right), Paragraph(amount(i["iva_rate"]), right)] if purchase else [])
+                    + [Paragraph(amount(i["stock_after"]), right)])
+    widths = [90, 192, 60, 70, 72, 78, 44, 42, 72] if purchase else [100, 248, 66, 78, 76, 80, 72]
+    table = Table(rows, colWidths=widths, repeatRows=1)
+    table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef1f6")),
+                               ("LINEBELOW", (0, 0), (-1, -1), 0.4, BORDER), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story += [table, Spacer(1, 8)]
+    if purchase:
+        story.append(Paragraph(" - ".join(f"{label} {money(m[key])}" for label, key in (
+            ("Subtotal", "subtotal"), ("Descuento", "discount"), ("IEPS", "ieps"), ("IVA", "iva"), ("FPGC", "fpgc"))), right))
+    if m["total"]:
+        story.append(Paragraph(f"<b>Total {money(m['total'])}</b>", ParagraphStyle("t", parent=right, fontSize=12, leading=16)))
+    return render_document(story, company_name, m["by"], f"Documento {m['number']}", now, tz)

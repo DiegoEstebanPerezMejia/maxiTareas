@@ -2,21 +2,30 @@
 
 Las existencias se guardan por producto y almacén, en unidades de venta. Los movimientos no se
 editan: un error se corrige con un ajuste. Lo surtido en pedidos también genera movimientos.
+Cada movimiento es un documento con número propio (T001-0001) y pide la contraseña de quien lo hace.
 """
+import re
+import unicodedata
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from difflib import SequenceMatcher
 from functools import wraps
 from zoneinfo import ZoneInfo
 
-from flask import abort, g, jsonify, request
-from sqlalchemy import func, or_
+from flask import Response, abort, g, jsonify, request
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import selectinload
 
 from csv_import import CsvError, parse_number, parse_order
-from models import Company, Product, Stock, StockMovement, StockMovementItem, Warehouse, db, iso
+from models import (Company, Member, Product, Stock, StockMovement, StockMovementItem, Warehouse, db,
+                    document_number, iso)
+from pdf_export import build_movement_pdf
 
 PAGE_SIZE = 50
 MAX_LINES = 1000
+SUGGESTIONS = 12        # artículos que se sugieren al teclear una clave
+SIMILAR_POOL = 3000     # candidatos que se comparan letra por letra
+NUMBER_RE = re.compile(r"T?(\d{1,3})-(\d{1,4})", re.IGNORECASE)
 CENT, MILLI, TENTH = Decimal("0.01"), Decimal("0.001"), Decimal("0.0001")
 # tipo: (nombre, signo en el inventario). Los dos últimos los genera el surtido de pedidos.
 KINDS = {"compra": ("Compra", 1), "entrada": ("Ajuste de entrada", 1), "salida": ("Ajuste de salida", -1),
@@ -46,6 +55,69 @@ def search_products(query, q):
             Product.sku, Product.name, Product.family, Product.subfamily, Product.category1,
             Product.category2, Product.kind)]))
     return query
+
+
+def plain_text(value) -> str:
+    return unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode().upper()
+
+
+def pieces(word):
+    """Tres trozos de la palabra: con un error de dedo, al menos uno queda intacto."""
+    size = -(-len(word) // 3)
+    return [word[i:i + size] for i in range(0, len(word), size)]
+
+
+def suggest_products(base, q, limit=SUGGESTIONS):
+    """[(producto, motivo)] del más al menos parecido: clave exacta, claves que empiezan así, claves
+    que lo contienen, coincidencias por nombre y, si faltan, claves y nombres con letras cambiadas."""
+    key = q.upper()
+    found, seen = [], set()
+
+    def add(products, reason):
+        for p in products:
+            if p.id not in seen and len(found) < limit:
+                seen.add(p.id)
+                found.append((p, reason))
+
+    add(base.filter_by(sku_key=key).all(), "exacta")
+    by_key = (func.length(Product.sku_key), Product.sku_key)
+    add(base.filter(Product.sku_key.startswith(key, autoescape=True)).order_by(*by_key).limit(limit).all(), "clave")
+    if len(found) < limit:
+        add(base.filter(Product.sku_key.contains(key, autoescape=True)).order_by(*by_key).limit(limit).all(), "clave")
+    if len(found) < limit:
+        add(search_products(base, q).order_by(Product.name, Product.id).limit(limit).all(), "nombre")
+    if len(found) >= limit or len(key) < 3:
+        return found
+
+    # Parecidas: se piden a la base solo las que comparten un trozo y aquí se mide qué tanto coinciden.
+    close_key = and_(func.length(Product.sku_key).between(len(key) - 2, len(key) + 2),
+                     or_(*[Product.sku_key.contains(p, autoescape=True) for p in pieces(key)]))
+    words = [w for w in plain_text(q).split() if len(w) >= 4 and not w.isdigit()]
+    close_name = [Product.name.icontains(p, autoescape=True) for w in words for p in pieces(w)]
+    pool = base.with_entities(Product.id, Product.sku_key, Product.name).filter(
+        or_(close_key, *close_name)).limit(SIMILAR_POOL).all()
+
+    def ratio(matcher, text, least):
+        matcher.set_seq1(text)
+        return matcher.ratio() if matcher.real_quick_ratio() >= least and matcher.quick_ratio() >= least else 0
+
+    key_matcher = SequenceMatcher(None, b=key, autojunk=False)
+    word_matchers = [SequenceMatcher(None, b=w, autojunk=False) for w in words]
+    scored = []
+    for pid, sku, name in pool:
+        if pid in seen:
+            continue
+        score = ratio(key_matcher, sku, 0.7)
+        if word_matchers:
+            parts = plain_text(name).split()
+            each = [max((ratio(m, part, 0.75) for part in parts), default=0) for m in word_matchers]
+            score = max(score, sum(each) / len(each) if all(each) else 0)
+        if score:
+            scored.append((-score, sku, pid))
+    best = [pid for _, _, pid in sorted(scored)[:limit - len(found)]]
+    by_id = {p.id: p for p in base.filter(Product.id.in_(best))} if best else {}
+    add([by_id[i] for i in best], "parecida")
+    return found
 
 
 def uploaded_file() -> bytes:
@@ -133,15 +205,35 @@ def register(app, core):
             return []
         return (["compra"] if g.member.can_purchase else []) + (["entrada", "salida"] if g.member.can_adjust else [])
 
-    def inventory_required(f):
-        @wraps(f)
-        def wrapper(*a, **kw):
-            if not g.company or not (g.member or g.is_admin):
-                return core.deny("Inicia sesión.")
-            if not allowed_kinds():
-                return core.deny("No tienes permiso para usar el inventario.", 403, "board")
-            return f(*a, **kw)
-        return wrapper
+    def can_documents():
+        return bool(g.is_admin or (g.member and g.member.can_documents))
+
+    def permission(check, message):
+        def decorator(f):
+            @wraps(f)
+            def wrapper(*a, **kw):
+                if not g.company or not (g.member or g.is_admin):
+                    return core.deny("Inicia sesión.")
+                if not check():
+                    return core.deny(message, 403, "board")
+                return f(*a, **kw)
+            return wrapper
+        return decorator
+
+    inventory_required = permission(allowed_kinds, "No tienes permiso para usar el inventario.")
+    documents_required = permission(can_documents, "No tienes permiso para consultar los documentos de almacén.")
+
+    def confirm_password(raw):
+        """Cada movimiento pide la contraseña de quien tiene la sesión. Cinco errores lo bloquean 15 minutos."""
+        keys = [f"mov:{g.company.id}:{g.member.id if g.member else 0}"]
+        if core.is_locked(keys):
+            abort(403, "Demasiados intentos con contraseña incorrecta. Espera 15 minutos.")
+        if not raw:
+            abort(403, "Escribe tu contraseña para registrar el movimiento.")
+        if not (g.member or g.company).check_password(str(raw)):
+            core.register_failure(keys)
+            abort(403, "Contraseña incorrecta. El movimiento no se registró.")
+        core.clear_failures(keys)
 
     def warehouses():
         order_warehouse(g.company)  # asegura que haya al menos uno
@@ -189,7 +281,9 @@ def register(app, core):
         return jsonify(kinds=[{"key": k, "label": KINDS[k][0]} for k in allowed_kinds()],
                        all_kinds={k: v[0] for k, v in KINDS.items()},
                        warehouses=[w.to_dict() for w in warehouses()], suppliers=list(known.values()),
-                       user=g.member.display if g.member else g.company.name, today=today(core).isoformat())
+                       user=g.member.display if g.member else g.company.name, today=today(core).isoformat(),
+                       next_document=document_number(next_folio(StockMovement, g.company.id)),
+                       can_documents=can_documents())
 
     @app.post("/api/inventario/almacenes")
     @core.company_admin_required
@@ -237,14 +331,16 @@ def register(app, core):
     @app.get("/api/inventario/articulos")
     @inventory_required
     def api_articles():
-        """clave=exacta (un artículo) o q=búsqueda (hasta 20)."""
+        """clave=exacta (un artículo) o parecida=lo tecleado (sugerencias, de la más a la menos parecida)."""
         warehouse_id = to_int(request.args.get("almacen"))
         base = Product.query.filter_by(company_id=g.company.id)
         sku = clean(request.args.get("clave"), 60)
         if sku:
             return jsonify(articles(base.filter_by(sku_key=sku.upper()).all(), warehouse_id))
-        found = search_products(base, request.args.get("q")).order_by(Product.name, Product.id).limit(20).all()
-        return jsonify(articles(found, warehouse_id))
+        q = clean(request.args.get("parecida"), 60)
+        found = suggest_products(base, q) if q else []
+        rows = articles([p for p, _ in found], warehouse_id)
+        return jsonify([{**row, "match": reason} for row, (_, reason) in zip(rows, found)])
 
     @app.post("/api/inventario/archivo")
     @inventory_required
@@ -280,6 +376,7 @@ def register(app, core):
         kind = data.get("kind")
         if kind not in allowed_kinds():
             abort(403, "No tienes permiso para registrar ese tipo de movimiento.")
+        confirm_password(data.get("password"))
         warehouse = find_warehouse(data.get("warehouse_id"))
         try:
             moved_on = date.fromisoformat(data["date"]) if data.get("date") else today(core)
@@ -336,7 +433,7 @@ def register(app, core):
         ieps, iva = ieps.quantize(CENT, ROUND_HALF_UP), iva.quantize(CENT, ROUND_HALF_UP)
 
         movement = record_movement(
-            core, kind, warehouse, lines, moved_on=moved_on, document=clean(data.get("document"), 60),
+            core, kind, warehouse, lines, moved_on=moved_on,
             reference=clean(data.get("reference"), 60), register=clean(data.get("register"), 20),
             supplier_code=clean(data.get("supplier_code"), 40) if purchase else "",
             supplier_name=clean(data.get("supplier_name"), 150) if purchase else "",
@@ -353,7 +450,7 @@ def register(app, core):
         return jsonify(movement_dict(movement)), 201
 
     def movement_dict(m, detail=False):
-        data = {"id": m.id, "folio": m.folio, "kind": m.kind, "label": KINDS[m.kind][0], "date": m.moved_on.isoformat(),
+        data = {"id": m.id, "folio": m.folio, "number": m.number, "kind": m.kind, "label": KINDS[m.kind][0], "date": m.moved_on.isoformat(),
                 "warehouse": m.warehouse.name, "document": m.document or "", "reference": m.reference or "",
                 "register": m.register or "", "supplier_code": m.supplier_code or "",
                 "supplier_name": m.supplier_name or "", "notes": m.notes or "",
@@ -365,8 +462,23 @@ def register(app, core):
                 "quantity", "factor", "cost", "amount", "iva_rate", "ieps_rate", "stock_after")}} for i in m.items]
         return data
 
+    # ------------------------------------------------------------------ documentos
+    def parse_day(key):
+        try:
+            return date.fromisoformat(request.args[key]) if request.args.get(key) else None
+        except ValueError:
+            abort(400, "La fecha no es válida.")
+
+    @app.get("/api/inventario/documentos/filtros")
+    @documents_required
+    def api_document_filters():
+        used = db.session.query(StockMovement.by_id).filter_by(company_id=g.company.id).distinct()
+        users = Member.query.filter(Member.company_id == g.company.id, Member.id.in_(used)).order_by(Member.name)
+        return jsonify(kinds={k: v[0] for k, v in KINDS.items()}, warehouses=[w.to_dict() for w in warehouses()],
+                       users=[{"id": 0, "name": g.company.name}] + [{"id": m.id, "name": m.display} for m in users])
+
     @app.get("/api/inventario/movimientos")
-    @inventory_required
+    @documents_required
     def api_movements():
         query = StockMovement.query.filter_by(company_id=g.company.id).options(
             selectinload(StockMovement.warehouse), selectinload(StockMovement.order), selectinload(StockMovement.by))
@@ -374,10 +486,36 @@ def register(app, core):
             query = query.filter_by(kind=request.args["tipo"])
         if to_int(request.args.get("almacen")):
             query = query.filter_by(warehouse_id=to_int(request.args["almacen"]))
+        user = to_int(request.args.get("usuario"))
+        if user is not None:
+            query = query.filter(StockMovement.by_id == user if user else StockMovement.by_id.is_(None))
+        start, end = parse_day("desde"), parse_day("hasta")
+        if start:
+            query = query.filter(StockMovement.moved_on >= start)
+        if end:
+            query = query.filter(StockMovement.moved_on <= end)
+        q = clean(request.args.get("q"), 100)
+        number = NUMBER_RE.fullmatch(q)
+        if number:
+            query = query.filter(StockMovement.folio == (int(number[1]) - 1) * 9999 + int(number[2]))
+        elif q:
+            has = lambda column: column.icontains(q, autoescape=True)  # noqa: E731
+            query = query.filter(or_(
+                has(StockMovement.supplier_name), has(StockMovement.supplier_code), has(StockMovement.reference),
+                has(StockMovement.document), has(StockMovement.notes),
+                StockMovement.items.any(or_(has(StockMovementItem.sku), has(StockMovementItem.name)))))
         return page_of(query.order_by(StockMovement.folio.desc()), lambda rows: [movement_dict(m) for m in rows])
 
+    @app.get("/empresa/documentos/<int:movement_id>.pdf")
+    @documents_required
+    def movement_pdf(movement_id):
+        m = StockMovement.query.filter_by(id=movement_id, company_id=g.company.id).first_or_404()
+        pdf = build_movement_pdf(movement_dict(m, detail=True), g.company.name, core.DEFAULT_TZ)
+        return Response(pdf, mimetype="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="{m.number}.pdf"'})
+
     @app.get("/api/inventario/movimientos/<int:movement_id>")
-    @inventory_required
+    @documents_required
     def api_movement(movement_id):
         return jsonify(movement_dict(StockMovement.query.filter_by(
             id=movement_id, company_id=g.company.id).first_or_404(), detail=True))

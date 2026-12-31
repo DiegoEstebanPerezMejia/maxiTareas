@@ -37,7 +37,7 @@ MAX_TEMPLATE_STEPS = 50
 APP_NAME = "Maxitareas"
 ALIAS_RE = re.compile(r"[\w.\-]{2,30}")
 # Bloqueo por intentos fallidos: (intentos permitidos, minutos de bloqueo).
-LOCK_RULES = {"ip": (30, 15), "user": (5, 15)}
+LOCK_RULES = {"ip": (30, 15), "user": (5, 15), "mov": (5, 15)}  # mov: contraseña al registrar un movimiento
 USERNAME_RE = re.compile(r"[a-z0-9._\-]{2,80}")
 MAX_TAGS = 60
 CLOSING = ("revision", "completada")  # estados en los que la persona asignada ya terminó

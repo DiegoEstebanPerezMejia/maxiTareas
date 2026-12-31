@@ -61,14 +61,20 @@ Los pedidos pendientes se ven en **amarillo**: fuerte los recibidos y claro los 
 
 **Ctrl + M** (o **+ Movimiento**) abre la ventana desde el tablero, Pedidos o Administración, a quien tenga permiso:
 
+La empresa decide en **Pedidos → Usuarios** quién hace compras, quién hace ajustes y quién consulta los documentos.
+
+- **Sugerencias.** Al teclear una clave aparecen las que empiezan igual, las que la contienen y las parecidas (con números cambiados o un error de dedo), también por nombre. Si la clave no existe no se agrega nada: hay que elegir una sugerencia.
+- **Número de documento.** Se asigna solo, consecutivo por empresa: `T001-0001` … `T001-9999`, `T002-0001`… El surtido de pedidos también toma número. El de la ventana es el que sigue; si alguien guarda antes, toma el siguiente.
+- **Contraseña.** Cada movimiento pide la de quien tiene la sesión. Cinco errores lo bloquean 15 minutos (sin impedir que entre al sistema). Surtir un pedido no la pide.
+
 - **Compra (C):** proveedor, documento, unidad de compra y **relación compra-venta** (una caja con 12 piezas = 12), descuento, IEPS, IVA y FPGC. Suma existencias y actualiza el costo del producto.
 - **Ajuste de entrada (E)** y **ajuste de salida (S):** suman o restan. Una salida no puede dejar la existencia en negativo.
 
-Todo se captura con teclado: clave o parte del nombre, Enter, cantidad, Enter… y Enter en Costo agrega el renglón. Ctrl + G guarda y Esc sale. También se pueden cargar renglones desde Excel o CSV (`clave, cantidad, costo`).
+Todo se captura con teclado: clave, Enter (o flecha abajo para elegir una sugerencia), cantidad, Enter… y Enter en Costo agrega el renglón. Ctrl + G guarda y Esc sale. También se pueden cargar renglones desde Excel o CSV (`clave, cantidad, costo`).
 
 Cálculo de una compra: el descuento se reparte entre los renglones, el IEPS va sobre el importe con descuento y el IVA sobre importe + IEPS. El FPGC es un importe que se escribe a mano y se suma al total.
 
-La pestaña **Inventario** muestra existencias por almacén y el historial. Los movimientos no se editan ni se borran: un error se corrige con el ajuste contrario.
+La pestaña **Inventario** muestra existencias por almacén. La pestaña **Documentos** consulta todos los movimientos, con búsqueda (número, proveedor, referencia o artículo), filtros por tipo, almacén, usuario y fechas, y PDF de cada uno. Los movimientos no se editan ni se borran: un error se corrige con el ajuste contrario.
 
 ## Transferir tareas pendientes (renuncias)
 
@@ -207,6 +213,7 @@ static/
   company_catalog.js   Productos, clientes, usuarios y configuración
   inventory.js         Existencias e historial
   movements.js         Ventana de movimientos (Ctrl + M)
+  documents.js         Consulta de documentos de almacén
   customer_orders.js   Portal del cliente
   orders_common.js     Funciones compartidas de pedidos
 prueba_flujo.py        Prueba de punta a punta (tareas)
@@ -281,13 +288,14 @@ Sin Blueprint: **New → Web Service**, Build `pip install -r requirements.txt`,
 | GET / POST / PATCH | `/api/empresa/productos[/<id>]` `{sku, name, family, subfamily, category1, category2, kind, unit, cost, prices:[…], active}` | empresa |
 | POST | `/api/empresa/productos/archivo` (`archivo`; `columnas` = JSON para corregir; `confirmar=1` para guardar) | empresa |
 | POST | `/api/empresa/productos/eliminar` `{ids}` o `{all:true, q, expected}` | empresa |
-| PATCH | `/api/empresa/permisos/<id>` `{order_access: no\|ver\|editar, can_purchase, can_adjust}` | empresa |
+| PATCH | `/api/empresa/permisos/<id>` `{order_access: no\|ver\|editar, can_purchase, can_adjust, can_documents}` | empresa |
 | POST | `/api/empresa/clientes/precios` `{hide}` | empresa |
 | PUT | `/api/empresa/pedidos/<id>/surtido` `{items:[{id, supplied}]}` | puede editar pedidos |
 | POST | `/api/empresa/pedidos/<id>/faltantes` `{assigned_to}` | puede editar pedidos |
 | GET | `/empresa/pedidos/<id>/ticket.pdf` | puede ver pedidos |
-| GET | `/api/inventario/config`, `/existencias`, `/articulos`, `/movimientos[/<id>]` | compras o ajustes |
-| POST | `/api/inventario/movimientos` `{kind, warehouse_id, date, …, items}`, `/api/inventario/archivo` | según el tipo |
+| GET | `/api/inventario/config`, `/existencias`, `/articulos?parecida=` | compras o ajustes |
+| GET | `/api/inventario/movimientos[/<id>]`, `/documentos/filtros`, `/empresa/documentos/<id>.pdf` | consultar documentos |
+| POST | `/api/inventario/movimientos` `{password, kind, warehouse_id, date, …, items}`, `/api/inventario/archivo` | según el tipo |
 | POST / PATCH | `/api/inventario/almacenes[/<id>]` `{name}` | empresa |
 | GET / POST / PATCH | `/api/empresa/clientes[/<id>]` `{name, username, password, price_list, hide_prices, active}` | empresa |
 | GET / PATCH | `/api/empresa/pedidos[/<id>]` `{status, show_in_timeline}` | empresa |
