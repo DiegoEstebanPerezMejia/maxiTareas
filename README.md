@@ -18,34 +18,57 @@ Todos entran por `/login` con **usuario y contraseña**; el sistema reconoce si 
 
 Si la cuenta maestra quita el acceso a una empresa, o la empresa desactiva a un miembro, la sesión se cierra en la siguiente acción.
 
+En los tres inicios de sesión, **Mostrar / Ocultar** deja ver la contraseña que se está escribiendo.
+
 ## Clientes y pedidos
 
 **Acceso.** Los clientes entran por `/clientes/login` (hay un botón en la pantalla de inicio). Solo ven el apartado de pedidos de su empresa: catálogo, pedido en curso y "Mis pedidos". La empresa crea sus cuentas; no hay registro abierto.
 
-La empresa administra todo en **Pedidos** (`/empresa/pedidos`), con cuatro secciones:
+La empresa administra todo en **Pedidos** (`/empresa/pedidos`): Pedidos, Productos, Inventario, Clientes, Usuarios y Configuración. Los miembros autorizados en **Usuarios** entran a la misma página y solo ven lo que les toca.
 
-**Productos.** A mano o con **Cargar CSV**. El archivo lleva 10 columnas en este orden, con o sin encabezado:
+**Productos.** A mano o con **Cargar archivo** (Excel `.xlsx` o CSV). Datos: clave, artículo, familia, subfamilia, categoría 1, categoría 2, tipo, unidad, costo y de **1 a 20 precios**.
 
-```
-clave,articulo,precio1,precio2,precio3,precio4,precio5,precio6,precio7,precio8
-```
+- Las columnas se reconocen **por su nombre**, en cualquier orden. Antes de guardar se ve qué se entendió de cada una y se puede corregir. Las columnas numéricas con otro nombre ("Público", "Mayoreo") se toman como precios y ese nombre se conserva.
+- El número de precios se toma del archivo cuando el catálogo está vacío. Si ya hay productos, solo aumenta; para bajarlo usa Configuración.
+- Se muestra cuántos productos son nuevos, cuántos se actualizan y qué renglones tienen error (esos no se cargan). En los existentes cambian únicamente los datos que trae el archivo; los que no vienen no se tocan.
+- El CSV acepta coma, punto y coma o tabulador; UTF-8 o el formato de Excel en Windows; y precios como `1234.5`, `$1,234.50` o `1.234,50`. `1,234` se lee como mil doscientos treinta y cuatro. Hasta 5 MB y 20,000 renglones.
+- **Eliminar seleccionados** y **Eliminar todos** (o los que coincidan con la búsqueda) piden confirmación y no se pueden deshacer. Los pedidos y movimientos ya hechos se conservan; las existencias de esos productos se pierden.
+- **Ocultar** quita un producto del catálogo sin borrarlo; volver a cargar el archivo no lo reactiva.
 
-- Antes de guardar se muestra cuántos productos son nuevos, cuántos se actualizan y qué renglones tienen error (esos no se cargan). Las claves existentes se actualizan; los productos que no vienen en el archivo no se tocan.
-- Acepta coma, punto y coma o tabulador; UTF-8 o el formato de Excel en Windows; y precios como `1234.5`, `$1,234.50` o `1.234,50`. `1,234` se lee como mil doscientos treinta y cuatro. Hasta 5 MB y 20,000 renglones.
-- **Ocultar** quita un producto del catálogo sin borrarlo; volver a cargar el CSV no lo reactiva.
+**Clientes.** A cada uno se le asigna una **lista de precios** y solo ve ese precio. Un precio vacío o en cero oculta el producto a los clientes de esa lista. Con **Ve precios** apagado (por cliente o para todos) puede pedir sin ver precios ni totales, tampoco en el catálogo que descarga ni en el ticket; el servidor no se los envía.
 
-**Clientes.** A cada uno se le asigna una **lista de precios** (Precio 1 a 8) y solo ve ese precio. Un precio vacío o en cero oculta el producto a los clientes de esa lista.
+**Pedidos.** El cliente agrega productos del catálogo o sube un Excel o CSV con `clave` y `cantidad`. También puede descargar el catálogo, llenar la columna `cantidad` y subirlo. El archivo llena el pedido para revisarlo; no se envía solo. Cada pedido guarda los precios del momento. Los totales no calculan IVA.
 
-**Pedidos.** El cliente agrega productos del catálogo o sube un CSV con `clave,cantidad`. También puede descargar el catálogo, llenar la columna `cantidad` y subirlo. El archivo llena el pedido para revisarlo; no se envía solo. Cada pedido guarda los precios del momento. Los totales no calculan IVA.
+Los pedidos pendientes se ven en **amarillo**: fuerte los recibidos y claro los que están en proceso.
+
+**Estado del pedido.** El detalle muestra el recorrido con emojis: Recibido 📝, En preparación 📦📦, En tránsito 🚚, Entregado 📦✅, Firmado ✍️. Quien edita pedidos lo cambia ahí o en la lista; el cliente lo ve con fecha y hora. La **cuenta maestra** agrega, renombra, ordena y elige los emojis (valen para todas las empresas) y marca cuáles cuentan como terminado. El estado elegido manda sobre el avance del proceso.
+
+**Surtido.** En **Ver y surtir** se palomea lo que se tuvo (✓), lo que no (✕) o se escribe la cantidad. Al guardar se descuenta del inventario (puede quedar negativo si la existencia no estaba capturada) y se habilita el **Ticket PDF** de 80 mm con lo que se tuvo. Los faltantes se pueden **asignar como tarea de compra** a un usuario con permiso de compras. Cancelar el pedido regresa lo surtido al inventario.
+
+**Usuarios.** Por miembro: pedidos *sin acceso*, *ver* o *ver y editar*; permiso de **compras** y de **ajustes de inventario**. Catálogo, clientes, permisos y configuración son solo de la empresa.
 
 **Configuración.**
 
 - **Proceso preestablecido** de los pedidos y si se **crea automáticamente** al recibirlos. Si no, la empresa usa **Asignar proceso** en cada pedido.
 - **Nombre del proceso** de cada pedido, con `{folio}`, `{cliente}`, `{proceso}` y `{fecha}`.
 - **Agregar a la línea de tiempo** o no. Si no, las tareas se asignan igual pero solo se ven en la vista de Procesos (el tablero avisa cuántas hay). Se puede cambiar por pedido.
+- **Almacén** del que salen los pedidos y si se descuenta lo surtido; **cuántos precios** se manejan y su nombre.
 - **Responsable general** para los pasos sin responsable sugerido. Si aun así falta alguno, el pedido se guarda sin proceso y la empresa ve el motivo.
 
 **Estados.** Con proceso, el estado (Recibido, En proceso, Completado) se calcula de sus tareas y el cliente ve el avance; sin proceso, lo cambia la empresa. **Cancelar** es definitivo: elimina las tareas sin completar y conserva las completadas. Los miembros que participan en el proceso pueden abrir el pedido y ven productos y cantidades, sin precios.
+
+## Inventario y movimientos de almacén (Ctrl + M)
+
+**Ctrl + M** (o **+ Movimiento**) abre la ventana desde el tablero, Pedidos o Administración, a quien tenga permiso:
+
+- **Compra (C):** proveedor, documento, unidad de compra y **relación compra-venta** (una caja con 12 piezas = 12), descuento, IEPS, IVA y FPGC. Suma existencias y actualiza el costo del producto.
+- **Ajuste de entrada (E)** y **ajuste de salida (S):** suman o restan. Una salida no puede dejar la existencia en negativo.
+
+Todo se captura con teclado: clave o parte del nombre, Enter, cantidad, Enter… y Enter en Costo agrega el renglón. Ctrl + G guarda y Esc sale. También se pueden cargar renglones desde Excel o CSV (`clave, cantidad, costo`).
+
+Cálculo de una compra: el descuento se reparte entre los renglones, el IEPS va sobre el importe con descuento y el IVA sobre importe + IEPS. El FPGC es un importe que se escribe a mano y se suma al total.
+
+La pestaña **Inventario** muestra existencias por almacén y el historial. Los movimientos no se editan ni se borran: un error se corrige con el ajuste contrario.
 
 ## Transferir tareas pendientes (renuncias)
 
@@ -72,9 +95,11 @@ Un botón arriba cambia entre ellas (también se recuerda en la dirección: `/ta
 
 **Línea de tiempo.** Miembros en vertical y, a su lado, las tareas en el **orden en que se asignaron**, en cascada, con fecha y hora. Lo que se asignó en un mismo momento a varias personas comparte columna. Las flechas ligan cada tarea con la que la espera.
 
-**Procesos (lineal).** Cada proceso se ve de izquierda a derecha **etapa por etapa**, con flechas, barra de avance y conteo por estado. También aparecen las **cadenas** (tareas ligadas con “→ Siguiente paso” sin ser proceso) y al final las **tareas sueltas**. Clic en el nombre de un paso → lo muestra en la línea de tiempo; clic en la etiqueta “Proceso: …” de una tarjeta → abre su proceso.
+**Procesos (lineal).** Cada proceso se ve de izquierda a derecha **etapa por etapa**, con flechas, barra de avance y conteo por estado. Arriba van las **tareas sueltas** y las **cadenas** (tareas ligadas con “→ Siguiente paso” sin ser proceso); abajo, los **procesos**. Clic en el nombre de un paso → lo muestra en la línea de tiempo; clic en la etiqueta “Proceso: …” de una tarjeta → abre su proceso.
 
-**Lista (vertical).** Como una hoja de cálculo, una tarea por renglón: botones (columna fija) → nombre → descripción → comentarios y notas. Cada celda muestra el texto que cabe; la línea de arriba muestra completa la celda elegida con clic o con las flechas del teclado. Doble clic o Enter abre el detalle.
+**Lista (vertical).** Como una hoja de cálculo, una tarea por renglón. Las tareas de un proceso van juntas, delimitadas por un **corchete** con el nombre del proceso. Columnas: botones (columna fija) → nombre → descripción → comentarios y notas. Cada celda muestra el texto que cabe; la línea de arriba muestra completa la celda elegida con clic o con las flechas del teclado. Doble clic o Enter abre el detalle.
+
+**Filtros.** **Solo procesos preestablecidos** oculta las tareas que no vienen de un proceso, y **Filtrar procesos** deja elegir cuáles ver. Aplican a las tres vistas y al PDF.
 
 En las tres vistas cada tarea lleva la inicial de la persona asignada, y cada botón explica qué hace al pasar el mouse.
 
@@ -82,9 +107,32 @@ En las tres vistas cada tarea lleva la inicial de la persona asignada, y cada bo
 
 **Comprimir / desplegar.** Cada tarjeta de la línea de tiempo tiene un botón ▾/▸ para comprimirla (solo número, estado y nombre) o desplegarla, y la barra tiene **Comprimir todas / Desplegar todas**. El navegador recuerda qué tarjetas dejaste comprimidas.
 
-**Notas y detalle.** La persona asignada puede escribir una **nota o comentario** en cada una de sus tareas (**+ Agregar nota**). Las tarjetas muestran una vista previa de la descripción y de la nota; **Ver nota completa** (línea de tiempo) y **Ver detalle** (esquina superior derecha en la vista de procesos) abren el detalle con la descripción y la nota completas, de qué depende, quién la espera y las acciones disponibles. En la vista de procesos la vista previa usa el mismo tamaño de letra que la línea "Asignó …".
+**Notas.** Cada tarea tiene una lista de notas. Las dejan, en cualquier momento, quien la asignó, quien la realiza y la empresa; todos ven las de todos, con autor y fecha. Cada quien puede eliminar las suyas. Si quien la realiza cambia sus notas después de entregarla, la tarea se marca en naranja ("Nota nueva") para quien revisa.
+
+**Filtro de estado.** La lista "Todos los estados" muestra solo las tareas de un estado, las vencidas, las vencidas que asigné o las bloqueadas, con su conteo. Aplica a las tres vistas y al PDF.
+
+**Color del icono.** Cada miembro pulsa su icono arriba a la derecha para elegir su color; la empresa también lo cambia en Administrar → Miembros.
 
 **Dependencias.** Una tarea que depende de otra queda **🔒 Bloqueada**: no puede pasar a *en proceso* ni *completada* hasta que se completen las previas (lo valida el servidor). Flecha continua = previa ya completada; punteada = pendiente.
+
+## Fecha de término, etiquetas y comentarios
+
+- **Fecha de término (opcional).** Se pone al asignar o editar. En los procesos hay una por paso, y cada paso preestablecido puede tener un **plazo en días** que la sugiere.
+- **Vencida.** Pasada su fecha, la tarea se ve con 🚩, etiqueta "Vencida", fondo y contorno rojos. No vence si se envió a revisión a tiempo; si se devuelve, vuelve a contar.
+- **Aviso.** Quien asignó ve cuántas de sus tareas están vencidas; la empresa ve las de todos.
+- **Obligatoria.** La cuenta maestra puede exigirla por empresa. Las tareas anteriores sin fecha se conservan. Si los pedidos crean su proceso automáticamente, cada paso necesita plazo.
+- **Etiquetas.** La empresa las crea en Administrar → Etiquetas, con color de la paleta; las elige quien asigna.
+- **Comentario al terminar.** Enviar a revisión, completar y aprobar abren un comentario opcional, igual que al devolver.
+
+## Reporte de rendimiento
+
+Calificación = 100 × a tiempo ÷ (a tiempo + fuera de tiempo), por empresa y por persona, con periodo y PDF.
+
+- **A tiempo:** aprobada y terminada a más tardar en su fecha (cuenta el día en que se envió a revisión).
+- **Fuera de tiempo:** terminada después, o vencida y sin terminar.
+- **No cuentan:** sin fecha de término, en plazo o en revisión.
+
+La cuenta maestra compara todas las empresas en `/maestra/reportes` y decide quién más ve el de cada una (la cuenta de la empresa y los miembros que elija). Por defecto, solo ella.
 
 ## Revisión de tareas
 
@@ -92,7 +140,7 @@ En las tres vistas cada tarea lleva la inicial de la persona asignada, y cada bo
 2. Quien la asignó (o la cuenta de la empresa) pulsa **Aprobar** → **verde** (*Completada*), o **No pasó**, con un comentario opcional → contorno **naranja** y fondo blanco.
 3. Se corrige y se envía de nuevo, las veces necesarias. El detalle guarda el historial.
 
-- Si la **nota cambia** mientras está en revisión, o después de aprobada, la tarea se ve en naranja con la etiqueta *Nota modificada* hasta que se revise o se vuelva a enviar.
+- Si quien la realiza **cambia sus notas** mientras está en revisión, o después de aprobada, la tarea se ve en naranja con la etiqueta *Nota nueva* hasta que se revise o se vuelva a enviar.
 - Las tareas que dependen de otra se desbloquean cuando la previa se **aprueba**.
 - Lo que uno se asigna a sí mismo se completa directo, sin revisión.
 - Una tarea aprobada solo la reabre quien la asignó o la empresa (**Devolver para corregir**, en el detalle).
@@ -119,6 +167,9 @@ En **Administrar → Procesos preestablecidos** la empresa define secuencias de 
 
 ## Estados con nombre y color propios
 
+**Estados nuevos.** En Administrar → Estados se agregan hasta 15. Son etapas de trabajo: la persona asignada los elige antes de enviar a revisión. Al eliminar uno, sus tareas pasan a "En proceso". Los colores se eligen de una paleta de 20.
+
+
 En **Administrar → Estados de las tareas** se cambian los nombres (“Pendiente”, “En proceso”, “Pendiente a revisión”, “No pasó la revisión”, “Completada”) y sus colores, con vista previa. Se aplican al tablero, a la vista de procesos y al PDF. **Restablecer valores originales** vuelve a rojo, ámbar y verde. El texto de las etiquetas se pone negro o blanco según el color elegido para que siempre se lea.
 
 ## Editar tareas ya asignadas
@@ -132,14 +183,17 @@ En **Administrar → Estados de las tareas** se cambian los nombres (“Pendient
 1. **Procesos (vista lineal):** cada proceso o cadena dibujado etapa por etapa, con flechas, responsable, estado y avance.
 2. **Tareas en orden de asignación:** lista cronológica con fecha, responsable, quién asignó, proceso, dependencias y estado.
 
-Respeta lo que la persona puede ver y los filtros activos (equipo y si se incluyen las completadas). Usa la zona horaria del navegador; si no llega, `DEFAULT_TIMEZONE` (por defecto `America/Mexico_City`). La fuente del PDF cubre todo el español; caracteres fuera de ese alfabeto (p. ej. emojis) se reemplazan.
+Respeta lo que la persona puede ver y los filtros activos (equipo, procesos y si se incluyen las completadas). Usa la zona horaria del navegador; si no llega, `DEFAULT_TIMEZONE` (por defecto `America/Mexico_City`). La fuente del PDF cubre todo el español; caracteres fuera de ese alfabeto (p. ej. emojis) se reemplazan.
 
 ## Estructura
 
 ```
 app.py                 Rutas, sesiones, jerarquía, visibilidad y API JSON
-pedidos.py             Clientes, productos, pedidos y su configuración
-csv_import.py          Lectura de los CSV de productos y pedidos
+pedidos.py             Clientes, productos, pedidos, surtido, permisos y configuración
+inventario.py          Almacenes, existencias, compras y ajustes
+ticket.py              Ticket PDF de lo surtido
+reportes.py            Reporte de rendimiento
+csv_import.py          Lectura de Excel y CSV, con reconocimiento de columnas
 models.py              Tablas + migración automática
 pdf_export.py          Reporte PDF lineal (reportlab)
 templates/             login, board, company_admin, master, customer_login, customer_orders, company_orders
@@ -149,11 +203,16 @@ static/
   board_sheet.js       Lista vertical (hoja de cálculo)
   board_dialogs.js     Asignar (con "Seleccionar todas"), agregar proceso, editar
   company_admin.js     Jerarquía, estados, procesos preestablecidos
-  company_orders.js    Panel de pedidos de la empresa
+  company_orders.js    Pedidos (empresa y usuarios autorizados)
+  company_catalog.js   Productos, clientes, usuarios y configuración
+  inventory.js         Existencias e historial
+  movements.js         Ventana de movimientos (Ctrl + M)
   customer_orders.js   Portal del cliente
   orders_common.js     Funciones compartidas de pedidos
 prueba_flujo.py        Prueba de punta a punta (tareas)
 prueba_pedidos.py      Prueba de punta a punta (clientes, productos y pedidos)
+prueba_inventario.py   Prueba de punta a punta (archivos, permisos, surtido e inventario)
+prueba_avances.py      Prueba de punta a punta (estados, vencimientos, notas, reporte y estados del pedido)
 render.yaml            Blueprint de Render
 ```
 
@@ -213,19 +272,35 @@ Sin Blueprint: **New → Web Service**, Build `pip install -r requirements.txt`,
 | DELETE | `/api/tareas/<id>` | quien la asignó o la empresa |
 | POST | `/api/procesos` `{template_id, name, assignees:{step_id: member_id}, waits:{step_id: bool}, mentions, depends_on}` | según jerarquía |
 | PATCH / DELETE | `/api/procesos/<id>` `{name}` | quien lo agregó o la empresa |
-| GET | `/exportar.pdf?completadas=1&equipo=<id>&tz=<zona>` | miembro o empresa |
+| GET | `/exportar.pdf?completadas=1&equipo=<id>&procesos=<ids, 0 = sin proceso>&solo_procesos=1&tz=<zona>` | miembro o empresa |
 | GET / PATCH | `/api/empresa/config` `{allow_peer_assign, statuses:{pendiente:{label,color},…}, reset_statuses}` | empresa |
 | GET / POST / PUT / DELETE | `/api/empresa/procesos[/<id>]` `{name, description, steps:[{title, description, default_assignee_id, parallel, requires_previous}]}` | empresa |
 | GET / POST / DELETE | `/api/empresa/equipos`, `/api/empresa/preestablecidas` | empresa |
 | GET / POST / PATCH | `/api/empresa/miembros[/<id>]` `{name, username, alias, password, active, team_id, manager_id, can_assign_all}` | empresa |
 | POST | `/api/empresa/miembros/<id>/transferir` `{to, deactivate}` | empresa |
-| GET / POST / PATCH | `/api/empresa/productos[/<id>]` `{sku, name, prices:[8], active}` | empresa |
-| POST | `/api/empresa/productos/csv` (archivo `archivo`; `confirmar=1` para guardar) | empresa |
-| GET / POST / PATCH | `/api/empresa/clientes[/<id>]` `{name, username, password, price_list, active}` | empresa |
+| GET / POST / PATCH | `/api/empresa/productos[/<id>]` `{sku, name, family, subfamily, category1, category2, kind, unit, cost, prices:[…], active}` | empresa |
+| POST | `/api/empresa/productos/archivo` (`archivo`; `columnas` = JSON para corregir; `confirmar=1` para guardar) | empresa |
+| POST | `/api/empresa/productos/eliminar` `{ids}` o `{all:true, q, expected}` | empresa |
+| PATCH | `/api/empresa/permisos/<id>` `{order_access: no\|ver\|editar, can_purchase, can_adjust}` | empresa |
+| POST | `/api/empresa/clientes/precios` `{hide}` | empresa |
+| PUT | `/api/empresa/pedidos/<id>/surtido` `{items:[{id, supplied}]}` | puede editar pedidos |
+| POST | `/api/empresa/pedidos/<id>/faltantes` `{assigned_to}` | puede editar pedidos |
+| GET | `/empresa/pedidos/<id>/ticket.pdf` | puede ver pedidos |
+| GET | `/api/inventario/config`, `/existencias`, `/articulos`, `/movimientos[/<id>]` | compras o ajustes |
+| POST | `/api/inventario/movimientos` `{kind, warehouse_id, date, …, items}`, `/api/inventario/archivo` | según el tipo |
+| POST / PATCH | `/api/inventario/almacenes[/<id>]` `{name}` | empresa |
+| GET / POST / PATCH | `/api/empresa/clientes[/<id>]` `{name, username, password, price_list, hide_prices, active}` | empresa |
 | GET / PATCH | `/api/empresa/pedidos[/<id>]` `{status, show_in_timeline}` | empresa |
 | POST | `/api/empresa/pedidos/<id>/cancelar` | empresa |
 | POST / DELETE | `/api/empresa/pedidos/<id>/proceso` `{template_id, name, assignees, show_in_timeline}` | empresa |
 | GET / PATCH | `/api/empresa/pedidos/config` | empresa |
+| POST / DELETE | `/api/tareas/<id>/notas[/<nota>]` `{text}` | quien asignó, quien la realiza o la empresa |
+| PATCH | `/api/mi-perfil` `{color}` | miembro |
+| POST / DELETE | `/api/empresa/estados[/<clave>]` `{label, color}` | empresa |
+| GET / POST / PATCH / DELETE | `/api/empresa/etiquetas[/<id>]` `{name, color}` | empresa |
+| GET | `/api/reporte?desde&hasta&empresa`, `/reporte.pdf` | maestra o quien ella autorice |
+| GET / PUT | `/api/maestra/empresas/<id>/reporte-acceso` `{company, members}` | maestra |
+| GET / PUT | `/api/maestra/estados-pedido` `{stages:[{id, name, emoji, closes}]}` | maestra |
 | GET / POST | `/api/cliente/productos`, `/api/cliente/cotizar`, `/api/cliente/pedidos`, `/api/cliente/pedidos/csv` | cliente |
 | GET | `/api/pedidos/<id>` | su cliente, la empresa o quien participa en su proceso |
 | GET / POST / PATCH | `/api/maestra/empresas[/<id>]` | maestra |

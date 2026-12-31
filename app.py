@@ -14,7 +14,7 @@ import re
 import sys
 import unicodedata
 from collections import defaultdict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from zoneinfo import ZoneInfo
 
@@ -23,10 +23,12 @@ from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_t
 from sqlalchemy import or_
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+import inventario
 import pedidos
-from models import (HEX_COLOR, STATUSES, Company, Customer, LoginFailure, Member,
-                    PresetTask, Process, ProcessTemplate,
-                    ProcessTemplateStep, Task, TaskReview, Team, db, iso, migrate, utcnow)
+import reportes
+from models import (DEFAULT_TZ, HEX_COLOR, MAX_CUSTOM_STATUSES, Company, Customer, LoginFailure, Member,
+                    OrderStage, PresetTask, Process, ProcessTemplate, ProcessTemplateStep, Tag, Task,
+                    TaskNote, TaskReview, Team, db, iso, local_date, migrate, utcnow)
 from pdf_export import build_pdf
 
 MENTION_RE = re.compile(r"@([\w.\-]+)")
@@ -37,7 +39,8 @@ ALIAS_RE = re.compile(r"[\w.\-]{2,30}")
 # Bloqueo por intentos fallidos: (intentos permitidos, minutos de bloqueo).
 LOCK_RULES = {"ip": (30, 15), "user": (5, 15)}
 USERNAME_RE = re.compile(r"[a-z0-9._\-]{2,80}")
-DEFAULT_TZ = os.environ.get("DEFAULT_TIMEZONE", "America/Mexico_City")
+MAX_TAGS = 60
+CLOSING = ("revision", "completada")  # estados en los que la persona asignada ya terminó
 
 
 def normalize_db_url(url: str) -> str:
@@ -65,7 +68,7 @@ def create_app() -> Flask:
         SQLALCHEMY_DATABASE_URI=normalize_db_url(os.environ.get("DATABASE_URL", "sqlite:///local.db")),
         # Neon suspende conexiones inactivas: pre_ping evita errores "connection closed".
         SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "pool_recycle": 280},
-        MAX_CONTENT_LENGTH=5 * 1024 * 1024,  # archivos CSV de hasta 5 MB
+        MAX_CONTENT_LENGTH=5 * 1024 * 1024,  # archivos de hasta 5 MB
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=on_render or os.environ.get("COOKIE_SECURE") == "1",
@@ -76,12 +79,15 @@ def create_app() -> Flask:
         # El pooler de Neon reparte conexiones por transacción: sin sentencias preparadas.
         app.config["SQLALCHEMY_ENGINE_OPTIONS"]["connect_args"] = {"prepare_threshold": None}
 
+    app.json.sort_keys = False  # los estados se muestran en el orden en que los define la empresa
     db.init_app(app)
     with app.app_context():
         migrate()
 
     register_routes(app)
     pedidos.register(app, sys.modules[__name__])
+    inventario.register(app, sys.modules[__name__])
+    reportes.register(app, sys.modules[__name__])
 
     @app.context_processor
     def inject_app_name():
@@ -166,6 +172,53 @@ def int_list(values) -> list:
         if n is not None and n not in out:
             out.append(n)
     return out
+
+
+def valid_color(raw, optional=False):
+    color = str(raw or "").strip().lower()
+    if not color and optional:
+        return None
+    if not HEX_COLOR.fullmatch(color):
+        abort(400, "El color no es válido (usa el formato #RRGGBB).")
+    return color
+
+
+def parse_due(raw, company, current=None):
+    """Fecha de término (AAAA-MM-DD) o None. La cuenta maestra puede volverla obligatoria."""
+    if not raw:
+        if company.require_due:
+            abort(400, "Indica la fecha de término: es obligatoria en todas las tareas.")
+        return None
+    try:
+        due = date.fromisoformat(str(raw))
+    except ValueError:
+        abort(400, "La fecha de término no es válida.")
+    if due != current and due < local_date():
+        abort(400, "La fecha de término ya pasó. Elige hoy o un día posterior.")
+    if due.year > local_date().year + 20:
+        abort(400, "La fecha de término está demasiado lejos. Revisa el año.")
+    return due
+
+
+def step_due_dates(company, template, raw=None):
+    """Fecha de término de cada paso: la elegida o, si no se indicó, la del plazo sugerido.
+    Devuelve ({paso: fecha}, [pasos a los que les falta y es obligatoria])."""
+    raw = raw if isinstance(raw, dict) else {}
+    due, missing = {}, []
+    for step in template.steps:
+        if raw.get(str(step.id)):
+            due[step.id] = parse_due(raw[str(step.id)], company)
+        elif str(step.id) not in raw and step.due_days is not None:
+            due[step.id] = local_date() + timedelta(days=step.due_days)
+        else:
+            due[step.id] = None
+        if due[step.id] is None and company.require_due:
+            missing.append(step.title)
+    return due, missing
+
+
+def missing_due_message(missing) -> str:
+    return "Falta la fecha de término en: " + ", ".join(f"“{t}”" for t in missing) + "."
 
 
 def slugify(text: str) -> str:
@@ -336,12 +389,14 @@ def serialize_task(task, company, context: bool):
     data = task.to_dict(company.name)
     data["context"] = context
     data["can_review"] = not context and can_review(task)
+    data["can_note"] = not context and can_note(task)
     if context:  # de las tareas ajenas solo se muestra lo necesario para entender el proceso
         data["description"] = ""
         data["mentions"] = []
-        data["note"] = ""
-        data["note_by_name"] = None
-        data["note_updated_at"] = None
+        data["notes"] = []
+        data["tags"] = []
+        data["due_on"] = None
+        data["overdue"] = data["late"] = False
         data["note_changed"] = False
         data["look"] = task.status
         data["reviews"] = []
@@ -351,6 +406,11 @@ def serialize_task(task, company, context: bool):
 def can_review(task) -> bool:
     """Revisa quien asignó la tarea o la cuenta de la empresa."""
     return g.is_admin or (g.member is not None and task.created_by_id == g.member.id)
+
+
+def can_note(task) -> bool:
+    """Dejan notas quien asignó la tarea, quien la realiza y la cuenta de la empresa."""
+    return g.is_admin or (g.member is not None and g.member.id in (task.created_by_id, task.assigned_to_id))
 
 
 def can_manage_process(process) -> bool:
@@ -374,7 +434,7 @@ def serialize_process(process, company):
 
 
 def instantiate_process(company, template, step_assignee, name, *, created_by_id=None, deps=(),
-                        mentions=(), waits=None, show_in_timeline=True):
+                        mentions=(), waits=None, show_in_timeline=True, due=None):
     """Crea el proceso y sus tareas ligadas etapa por etapa. No hace commit."""
     waits = waits or {}
     process = Process(company_id=company.id, template_id=template.id, name=name,
@@ -387,7 +447,7 @@ def instantiate_process(company, template, step_assignee, name, *, created_by_id
         for step in (s for s in template.steps if s.stage == stage):
             task = Task(company_id=company.id, title=step.title, description=step.description or "",
                         assigned_to_id=step_assignee[step.id], process=process,
-                        created_by_id=created_by_id)
+                        created_by_id=created_by_id, due_on=(due or {}).get(step.id))
             override = waits.get(str(step.id), waits.get(step.id))
             requires = step.requires_previous if override is None else bool(override)
             task.depends_on = list(previous) if requires else []  # paso sin dependencia: inicia ya
@@ -434,6 +494,14 @@ def resolve_dependencies(company, raw):
     return Task.query.filter(Task.id.in_(dep_ids), Task.company_id == company.id).all()
 
 
+def resolve_tags(company, raw):
+    ids = int_list(raw or [])
+    tags = Tag.query.filter(Tag.id.in_(ids), Tag.company_id == company.id).all() if ids else []
+    if len(tags) != len(ids):
+        abort(400, "Alguna etiqueta ya no existe. Actualiza la página.")
+    return tags
+
+
 def inherited_process_id(deps):
     """Si todas las tareas previas que pertenecen a un proceso son del mismo, la nueva se une a él."""
     pids = {d.process_id for d in deps if d.process_id}
@@ -444,7 +512,7 @@ def validate_statuses(raw, current) -> dict:
     if not isinstance(raw, dict):
         abort(400, "Formato de estados inválido.")
     out = {}
-    for key in STATUSES:
+    for key in current:
         item = raw.get(key, current[key])
         if not isinstance(item, dict):
             abort(400, "Faltan estados por configurar.")
@@ -638,7 +706,8 @@ def register_routes(app: Flask) -> None:
         return jsonify(
             viewer={"type": "admin", "id": None, "name": company.name} if g.is_admin
             else {"type": "member", **g.member.to_dict()},
-            company={"name": company.name},
+            company={"name": company.name, "require_due": company.require_due, "today": local_date().isoformat()},
+            tags=[t.to_dict() for t in Tag.query.filter_by(company_id=company.id).order_by(Tag.name)],
             statuses=company.statuses(),
             rows=[m.to_dict() for m in rows],
             members=[m.to_dict() for m in members if m.active],
@@ -684,6 +753,8 @@ def register_routes(app: Flask) -> None:
         if total > MAX_BATCH:
             abort(400, f"Son {total} tareas; el máximo por asignación es {MAX_BATCH}.")
 
+        due_on = parse_due(data.get("due_on"), company)
+        tags = resolve_tags(company, data.get("tags"))
         mentions = resolve_mentions(members, data.get("mentions"), [description] + [i[0] for i in items])
         deps = resolve_dependencies(company, data.get("depends_on"))
         process_id = inherited_process_id(deps)
@@ -693,8 +764,9 @@ def register_routes(app: Flask) -> None:
             for title, desc, preset_id in items:
                 task = Task(company_id=company.id, title=title, description=desc,
                             assigned_to_id=assignee.id, preset_id=preset_id, process_id=process_id,
-                            created_by_id=g.member.id if g.member else None)
+                            created_by_id=g.member.id if g.member else None, due_on=due_on)
                 task.mentions = list(mentions)
+                task.tags = list(tags)
                 task.depends_on = list(deps)
                 db.session.add(task)
                 created.append(task)
@@ -704,21 +776,19 @@ def register_routes(app: Flask) -> None:
     @app.patch("/api/tareas/<int:task_id>")
     @login_required
     def api_update_task(task_id):
-        """Persona asignada: estado y nota. Quien asignó (o la empresa): nombre, detalles,
-        responsable y dependencias."""
+        """Persona asignada: estado, con comentario opcional al terminar. Quien asignó (o la empresa):
+        nombre, detalles, responsable, fecha de término, etiquetas y dependencias."""
         task = Task.query.filter_by(id=task_id, company_id=g.company.id).first_or_404()
         data = payload()
-        editing = {"title", "description", "assigned_to", "depends_on"} & data.keys()
+        editing = {"title", "description", "assigned_to", "depends_on", "due_on", "tags"} & data.keys()
         statuses = g.company.statuses()
 
         if editing and not (g.is_admin or (g.member and task.created_by_id == g.member.id)):
             abort(403, "Solo quien asignó la tarea (o la empresa) puede editarla.")
-        if "note" in data and (not g.member or task.assigned_to_id != g.member.id):
-            abort(403, "Solo la persona asignada puede escribir la nota de la tarea.")
         if "status" in data:
             if not g.member or task.assigned_to_id != g.member.id:
                 abort(403, "Solo la persona asignada puede cambiar el estado.")
-            if data["status"] not in ("pendiente", "en_proceso", "revision", "completada"):
+            if data["status"] not in statuses or data["status"] == "correccion":
                 abort(400, "Estado inválido.")
             if task.status == "completada" and task.needs_review:
                 abort(409, "La tarea ya fue aprobada. Quien la asignó puede devolverla si hace falta un cambio.")
@@ -739,27 +809,27 @@ def register_routes(app: Flask) -> None:
                 members = company_members(g.company.id)
                 check_assignee(new_id, {m.id: m for m in members}, assignable_ids(g.member, g.company, members))
                 task.assigned_to_id = new_id
-                if task.status == "en_proceso":  # la nueva persona aún no la empieza
+                if task.status not in ("correccion", *CLOSING):  # la nueva persona aún no la empieza
                     task.status = "pendiente"
+        if "due_on" in data:
+            task.due_on = parse_due(data["due_on"], g.company, current=task.due_on)
+        if "tags" in data:
+            task.tags = resolve_tags(g.company, data["tags"])
         if "depends_on" in data:
             dep_ids = int_list(data["depends_on"] or [])
             # Solo tareas asignadas antes que esta: así nunca se forman ciclos.
             if any(d >= task.id for d in dep_ids):
                 abort(400, "Una tarea solo puede depender de tareas asignadas antes que ella.")
             task.depends_on = resolve_dependencies(g.company, dep_ids)
-        if "note" in data:
-            note = clean(data["note"], 4000)
-            if note != (task.note or "") and task.needs_review and task.status in ("revision", "completada"):
-                task.note_changed = True
-            task.note = note or None
-            task.note_by_id = g.member.id if note else None
-            task.note_updated_at = utcnow() if note else None
         if "status" in data:
             status = data["status"]
             if status in ("revision", "completada"):  # terminar = enviar a revisión, salvo en tareas propias
                 status = "revision" if task.needs_review else "completada"
+            comment = clean(data.get("comment"), 2000) or None
             if status == "revision" and (task.status != "revision" or task.note_changed):
-                task.reviews.append(TaskReview(kind="enviada", by_id=g.member.id))
+                task.reviews.append(TaskReview(kind="enviada", by_id=g.member.id, comment=comment))
+            elif status == "completada" and comment:
+                task.reviews.append(TaskReview(kind="terminada", by_id=g.member.id, comment=comment))
             task.status = status
             task.note_changed = False
             task.completed_at = utcnow() if status == "completada" else None
@@ -767,6 +837,49 @@ def register_routes(app: Flask) -> None:
         result = serialize_task(task, g.company, False)
         result["status_label"] = statuses[task.status]["label"]
         return jsonify(result)
+
+    @app.post("/api/tareas/<int:task_id>/notas")
+    @login_required
+    def api_add_note(task_id):
+        task = Task.query.filter_by(id=task_id, company_id=g.company.id).first_or_404()
+        if not can_note(task):
+            abort(403, "Dejan notas quien asignó la tarea, quien la realiza o la empresa.")
+        text = clean(payload().get("text"), 4000)
+        if not text:
+            abort(400, "Escribe la nota.")
+        task.notes.append(TaskNote(by_id=g.member.id if g.member else None, text=text))
+        flag_note_change(task)
+        db.session.commit()
+        return jsonify(serialize_task(task, g.company, False)), 201
+
+    @app.delete("/api/tareas/<int:task_id>/notas/<int:note_id>")
+    @login_required
+    def api_delete_note(task_id, note_id):
+        task = Task.query.filter_by(id=task_id, company_id=g.company.id).first_or_404()
+        note = next((n for n in task.notes if n.id == note_id), None)
+        if note is None:
+            abort(404, "La nota ya no existe.")
+        if not g.is_admin and note.by_id != g.member.id:
+            abort(403, "Solo quien escribió la nota (o la empresa) puede eliminarla.")
+        task.notes.remove(note)
+        flag_note_change(task)
+        db.session.commit()
+        return jsonify(serialize_task(task, g.company, False))
+
+    def flag_note_change(task):
+        """Si quien la realiza cambia sus notas después de entregarla, se avisa a quien revisa."""
+        if (g.member and task.assigned_to_id == g.member.id and task.needs_review and task.status in CLOSING):
+            task.note_changed = True
+
+    @app.patch("/api/mi-perfil")
+    @login_required
+    def api_my_profile():
+        """Cada miembro elige el color de su icono."""
+        if not g.member:
+            abort(403, "La cuenta de empresa no tiene icono propio.")
+        g.member.color = valid_color(payload().get("color"), optional=True)
+        db.session.commit()
+        return jsonify(g.member.to_dict())
 
     @app.post("/api/tareas/<int:task_id>/revision")
     @login_required
@@ -836,9 +949,12 @@ def register_routes(app: Flask) -> None:
         mentions = resolve_mentions(members, data.get("mentions"), [])
         deps = resolve_dependencies(company, data.get("depends_on"))
         waits = data.get("waits") if isinstance(data.get("waits"), dict) else {}
+        due, missing = step_due_dates(company, template, data.get("due_dates"))
+        if missing:
+            abort(400, missing_due_message(missing))
         process, created = instantiate_process(
             company, template, step_assignee, clean(data.get("name"), 150) or template.name,
-            created_by_id=g.member.id if g.member else None, deps=deps, mentions=mentions, waits=waits)
+            created_by_id=g.member.id if g.member else None, deps=deps, mentions=mentions, waits=waits, due=due)
         db.session.commit()
         return jsonify(process=serialize_process(process, company),
                        created=[serialize_task(t, company, False) for t in created]), 201
@@ -875,6 +991,18 @@ def register_routes(app: Flask) -> None:
         visible = visible_tasks(company, g.member)
         proc_ids = {t.process_id for t, _ in visible if t.process_id}
         processes = Process.query.filter(Process.id.in_(proc_ids)).all() if proc_ids else []
+        # Los mismos filtros de procesos que el tablero (0 = tareas sin proceso).
+        only = set(int_list(request.args["procesos"].split(","))) if "procesos" in request.args else None
+        visible = [(t, ctx) for t, ctx in visible if (only is None or (t.process_id or 0) in only)
+                   and (t.process_id or request.args.get("solo_procesos") != "1")]
+        statuses = company.statuses()
+        state_filter = request.args.get("estado", "")
+        special = {"vencida": ("Vencidas", lambda t: t.overdue), "bloqueada": ("Bloqueadas", lambda t: t.blocked),
+                   "vencida_asigne": ("Vencidas que asignó", lambda t: t.overdue and (
+                       t.created_by_id == (g.member.id if g.member else None)))}
+        state_name, state_match = special.get(state_filter) or (
+            (statuses[state_filter]["label"], lambda t: t.status == state_filter) if state_filter in statuses
+            else (None, None))
         team = None
         if g.is_admin and request.args.get("equipo"):
             team = Team.query.filter_by(id=to_int(request.args["equipo"]), company_id=company.id).first()
@@ -886,7 +1014,9 @@ def register_routes(app: Flask) -> None:
             visible=visible,
             processes_by_id={p.id: p for p in processes},
             members_by_id={m.id: m for m in members},
-            statuses=company.statuses(),
+            statuses=statuses,
+            state_name=state_name,
+            state_match=state_match,
             include_done=request.args.get("completadas", "1") != "0",
             team_id=team.id if team else None,
             team_name=team.name if team else None,
@@ -930,11 +1060,82 @@ def register_routes(app: Flask) -> None:
         if "allow_peer_assign" in data:
             g.company.allow_peer_assign = bool(data["allow_peer_assign"])
         if data.get("reset_statuses"):
-            g.company.status_config = None
+            own = {k: v for k, v in g.company.statuses().items() if v.get("custom")}  # los agregados se conservan
+            g.company.status_config = json.dumps(own, ensure_ascii=False) if own else None
         elif "statuses" in data:
             g.company.status_config = json.dumps(validate_statuses(data["statuses"], g.company.statuses()), ensure_ascii=False)
         db.session.commit()
         return jsonify(config_payload(g.company))
+
+    @app.post("/api/empresa/estados")
+    @company_admin_required
+    def api_create_status():
+        """Agrega un estado propio: una etapa de trabajo más, entre "en proceso" y la revisión."""
+        data = payload()
+        current = g.company.statuses()
+        own = [k for k, v in current.items() if v.get("custom")]
+        if len(own) >= MAX_CUSTOM_STATUSES:
+            abort(400, f"Puedes agregar hasta {MAX_CUSTOM_STATUSES} estados.")
+        key = f"c{max([int(k[1:]) for k in own], default=0) + 1}"
+        current[key] = {"label": data.get("label"), "color": data.get("color")}
+        g.company.status_config = json.dumps(validate_statuses(current, current), ensure_ascii=False)
+        db.session.commit()
+        return jsonify(config_payload(g.company)), 201
+
+    @app.delete("/api/empresa/estados/<key>")
+    @company_admin_required
+    def api_delete_status(key):
+        current = g.company.statuses()
+        if not current.get(key, {}).get("custom"):
+            abort(400, "Los estados del sistema no se pueden eliminar, solo renombrar.")
+        moved = Task.query.filter_by(company_id=g.company.id, status=key).update({"status": "en_proceso"})
+        del current[key]
+        g.company.status_config = json.dumps(validate_statuses(current, current), ensure_ascii=False)
+        db.session.commit()
+        return jsonify(**config_payload(g.company), moved=moved)
+
+    # ---- etiquetas de las tareas
+    def save_tag(tag, data):
+        if "name" in data or tag.id is None:
+            name = clean(data.get("name"), 40)
+            if not name:
+                abort(400, "Escribe el nombre de la etiqueta.")
+            if any(t.id != tag.id and t.name.lower() == name.lower()
+                   for t in Tag.query.filter_by(company_id=g.company.id)):
+                abort(400, f"Ya existe la etiqueta “{name}”.")
+            tag.name = name
+        if "color" in data or tag.id is None:
+            tag.color = valid_color(data.get("color"))
+        db.session.add(tag)
+        db.session.commit()
+        return jsonify(tag.to_dict())
+
+    @app.get("/api/empresa/etiquetas")
+    @company_admin_required
+    def api_list_tags():
+        return jsonify([t.to_dict() for t in Tag.query.filter_by(company_id=g.company.id).order_by(Tag.name)])
+
+    @app.post("/api/empresa/etiquetas")
+    @company_admin_required
+    def api_create_tag():
+        if Tag.query.filter_by(company_id=g.company.id).count() >= MAX_TAGS:
+            abort(400, f"Puedes tener hasta {MAX_TAGS} etiquetas.")
+        return save_tag(Tag(company_id=g.company.id), payload()), 201
+
+    @app.patch("/api/empresa/etiquetas/<int:tag_id>")
+    @company_admin_required
+    def api_update_tag(tag_id):
+        return save_tag(Tag.query.filter_by(id=tag_id, company_id=g.company.id).first_or_404(), payload())
+
+    @app.delete("/api/empresa/etiquetas/<int:tag_id>")
+    @company_admin_required
+    def api_delete_tag(tag_id):
+        tag = Tag.query.filter_by(id=tag_id, company_id=g.company.id).first_or_404()
+        for task in Task.query.filter(Task.company_id == g.company.id, Task.tags.any(Tag.id == tag.id)):
+            task.tags.remove(tag)
+        db.session.delete(tag)
+        db.session.commit()
+        return jsonify(ok=True)
 
     @app.get("/api/empresa/miembros")
     @company_admin_required
@@ -1001,6 +1202,8 @@ def register_routes(app: Flask) -> None:
             member.alias = validate_alias(data["alias"], g.company.id, exclude_member_id=member.id)
         if "username" in data:
             member.username = validate_username(data["username"], exclude_member_id=member.id)
+        if "color" in data:
+            member.color = valid_color(data["color"], optional=True)
         if data.get("password"):
             member.set_password(validate_password(data["password"]))
         apply_org_fields(member, data)
@@ -1022,7 +1225,7 @@ def register_routes(app: Flask) -> None:
                                   Task.status != "completada").all()
         for task in tasks:
             task.assigned_to_id = target.id
-            if task.status == "en_proceso":  # la nueva persona aún no la empieza
+            if task.status not in ("correccion", *CLOSING):  # la nueva persona aún no la empieza
                 task.status = "pendiente"
         # Los procesos preestablecidos que lo sugerían como responsable ahora sugieren a la nueva persona.
         steps = (ProcessTemplateStep.query.join(ProcessTemplate)
@@ -1112,10 +1315,16 @@ def register_routes(app: Flask) -> None:
             assignee = to_int(raw.get("default_assignee_id")) or None
             if assignee and assignee not in member_ids:
                 abort(400, f"El responsable del paso {i + 1} no existe.")
+            days = raw.get("due_days")
+            if days in (None, ""):
+                days = None
+            elif to_int(days) is None or not 0 <= to_int(days) <= 3650:
+                abort(400, f"El plazo del paso {i + 1} debe ser un número de días entre 0 y 3650.")
             requires = True if i == 0 else bool(raw.get("requires_previous", True))
             parsed.append(ProcessTemplateStep(position=i, stage=stage, title=title,
                                               description=clean(raw.get("description"), 2000),
-                                              default_assignee_id=assignee, requires_previous=requires))
+                                              default_assignee_id=assignee, requires_previous=requires,
+                                              due_days=to_int(days)))
         template.name = name
         template.description = clean(data.get("description"), 2000)
         template.steps.clear()
@@ -1186,6 +1395,8 @@ def register_routes(app: Flask) -> None:
         data = payload()
         if "active" in data:
             company.active = bool(data["active"])
+        if "require_due" in data:
+            company.require_due = bool(data["require_due"])
         if "name" in data and clean(data["name"], 120):
             company.name = clean(data["name"], 120)
         if data.get("password"):
@@ -1221,6 +1432,47 @@ def register_routes(app: Flask) -> None:
         db.session.delete(preset)
         db.session.commit()
         return jsonify(ok=True)
+
+    # ---- estados del pedido (para todas las empresas)
+    def stage_list():
+        return [s.to_dict() for s in OrderStage.query.filter_by(active=True)
+                .order_by(OrderStage.position, OrderStage.id)]
+
+    @app.get("/api/maestra/estados-pedido")
+    @master_required
+    def api_order_stages():
+        return jsonify(stage_list())
+
+    @app.put("/api/maestra/estados-pedido")
+    @master_required
+    def api_save_order_stages():
+        """Recibe la lista completa en orden. Los que ya no vienen se retiran, pero los pedidos
+        que los tienen los conservan."""
+        raw = payload().get("stages")
+        if not isinstance(raw, list) or len(raw) > 20:
+            abort(400, "Puede haber hasta 20 estados del pedido.")
+        current = {s.id: s for s in OrderStage.query.filter_by(active=True)}
+        names, kept = set(), set()
+        for i, item in enumerate(raw):
+            item = item if isinstance(item, dict) else {}
+            name, emoji = clean(item.get("name"), 40), clean(item.get("emoji"), 32)
+            if not name:
+                abort(400, f"El estado {i + 1} no tiene nombre.")
+            if name.lower() in names:
+                abort(400, f"El estado “{name}” está repetido.")
+            names.add(name.lower())
+            stage = current.get(to_int(item.get("id")))
+            if stage is None:
+                stage = OrderStage()
+                db.session.add(stage)
+            else:
+                kept.add(stage.id)
+            stage.position, stage.name, stage.emoji, stage.closes = i, name, emoji, bool(item.get("closes"))
+        for stage in current.values():
+            if stage.id not in kept:
+                stage.active = False
+        db.session.commit()
+        return jsonify(stage_list())
 
     @app.get("/healthz")
     def healthz():

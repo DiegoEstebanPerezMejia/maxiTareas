@@ -104,11 +104,19 @@ ok(r.json["created"][0]["blocked"] and r.json["created"][0]["mentions"][0]["alia
 ok(B.patch(f"/api/tareas/{t2}", json={"status": "en_proceso"}, headers=H).status_code == 409, "tarea bloqueada no inicia")
 
 # ---------------------------------------------------------------- nota de la persona asignada
-ok(G.patch(f"/api/tareas/{t2}", json={"note": "x"}, headers=H).status_code == 403, "solo la persona asignada escribe la nota")
-r = B.patch(f"/api/tareas/{t2}", json={"note": "Esperando la cotización de Ana"}, headers=H)
-ok(r.status_code == 200 and r.json["note"] == "Esperando la cotización de Ana" and r.json["note_by_name"] == "beto", "beto deja su nota")
-ok(next(t for t in G.get("/api/tablero").json["tasks"] if t["id"] == t2)["note"], "quien asignó ve la nota")
-ok(next(t for t in A.get("/api/tablero").json["tasks"] if t["id"] == t2)["note"] == "", "en tareas de contexto la nota no se muestra")
+def note(c, tid, text):
+    return c.post(f"/api/tareas/{tid}/notas", json={"text": text}, headers=H)
+
+
+ok(A.post(f"/api/tareas/{t2}/notas", json={"text": "x"}, headers=H).status_code == 403, "quien no participa no deja notas")
+r = note(B, t2, "Esperando la cotización de Ana")
+ok(r.status_code == 201 and [(n["by"], n["role"]) for n in r.json["notes"]] == [("beto", "realiza")], "beto deja su nota")
+r = note(G, t2, "Sin prisa, es para el viernes")
+ok([n["role"] for n in r.json["notes"]] == ["realiza", "asigna"], "quien asignó también deja nota y ve las dos")
+ok(len(next(t for t in B.get("/api/tablero").json["tasks"] if t["id"] == t2)["notes"]) == 2, "beto ve la nota de quien asignó")
+ok(note(B, t2, "  ").status_code == 400, "nota vacía rechazada")
+ok(B.delete(f"/api/tareas/{t2}/notas/{r.json['notes'][1]['id']}", headers=H).status_code == 403, "nadie borra la nota de otro")
+ok(next(t for t in A.get("/api/tablero").json["tasks"] if t["id"] == t2)["notes"] == [], "en tareas de contexto las notas no se muestran")
 
 # ---------------------------------------------------------------- quitar dependencia
 ok(G.patch(f"/api/tareas/{t1}", json={"depends_on": [t2]}, headers=H).status_code == 400, "no puede depender de una tarea posterior (sin ciclos)")
@@ -216,16 +224,16 @@ ok(review(A, rv, True).status_code == 403 and see(G, rv)["can_review"] and not s
 r = review(G, rv, False, "Falta la gráfica")
 ok(r.json["status"] == "correccion" and r.json["reviews"][-1]["comment"] == "Falta la gráfica", "no pasó la revisión, con comentario")
 put(A, rv, status="completada")
-r = put(A, rv, note="Ya agregué la gráfica")
-ok(r.json["status"] == "revision" and r.json["note_changed"] and r.json["look"] == "correccion", "un cambio en la nota durante la revisión se marca en naranja")
-ok(not put(A, rv, note="Ya agregué la gráfica").json["reviews"][-1]["comment"], "guardar la misma nota no es un cambio")
+r = note(A, rv, "Ya agregué la gráfica")
+ok(r.json["status"] == "revision" and r.json["note_changed"] and r.json["look"] == "correccion", "una nota nueva durante la revisión se marca en naranja")
+ok(note(G, rv, "La reviso hoy").json["note_changed"], "la nota de quien asignó no quita ni pone el aviso")
 r = put(A, rv, status="completada")
 ok(not r.json["note_changed"] and [x["kind"] for x in r.json["reviews"]].count("enviada") == 3, "se puede enviar varias veces a revisión")
 r = review(G, rv, True)
 ok(r.json["status"] == "completada" and r.json["completed_at"], "aprobada: queda completada")
 ok(put(A, rv, status="pendiente").status_code == 409, "lo aprobado no lo reabre quien la hizo")
 ok(put(A, nx, status="en_proceso").status_code == 200, "al aprobar se desbloquea la siguiente")
-r = put(A, rv, note="Cambio posterior")
+r = note(A, rv, "Cambio posterior")
 ok(r.json["status"] == "completada" and r.json["look"] == "correccion", "cambiar la nota de algo aprobado también avisa")
 ok(review(adm, rv, True).json["look"] == "completada" and review(adm, rv, True).status_code == 409, "la empresa también revisa")
 ok(review(G, rv, False).json["status"] == "correccion", "quien asignó puede devolver algo ya aprobado")

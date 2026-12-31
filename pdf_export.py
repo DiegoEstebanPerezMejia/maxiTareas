@@ -22,6 +22,7 @@ FRAME_W = PAGE_W - 2 * MARGIN_X
 
 BOX_W, BOX_H, COL_GAP, VGAP, CONT_W = 150, 56, 24, 8, 18
 OUTLINED = ("revision", "correccion")
+OVERDUE = "#c81e1e"  # vencidas: siempre en rojo, sin importar los colores de la empresa
 MAX_STACK = 8  # pasos en paralelo que se dibujan por etapa antes de resumir con "+N"
 
 MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
@@ -34,7 +35,7 @@ BORDER = colors.HexColor("#e2e6ee")
 
 def plain(value) -> str:
     """Helvetica solo cubre la codificación Windows-1252 (español completo); lo demás se reemplaza."""
-    return str(value or "").encode("cp1252", "replace").decode("cp1252")
+    return ("" if value is None else str(value)).encode("cp1252", "replace").decode("cp1252")
 
 
 def para_text(value) -> str:
@@ -59,6 +60,10 @@ def fmt_date(dt, tz) -> str:
         return ""
     d = as_utc(dt).astimezone(tz)
     return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def fmt_day(day) -> str:
+    return f"{day.day} {MONTHS[day.month - 1]} {day.year}" if day else ""
 
 
 def hex_color(value: str) -> colors.Color:
@@ -231,11 +236,12 @@ class FlowRow(Flowable):
     def _box(self, c, x, y, node):
         task, ctx = node["task"], node["context"]
         st = self.statuses[task.status]
-        color = "#9aa1b2" if ctx else self.statuses[task.look]["color"]
-        outlined = not ctx and task.look in OUTLINED  # contorno de color y fondo blanco
+        overdue = task.overdue and not ctx
+        color = "#9aa1b2" if ctx else OVERDUE if overdue else self.statuses[task.look]["color"]
+        outlined = not ctx and not overdue and task.look in OUTLINED  # contorno de color y fondo blanco
         c.setFillColor(colors.HexColor("#f4f5f8") if ctx else colors.white if outlined else tint(color, 0.12))
-        c.setStrokeColor(hex_color(color) if outlined else tint(color, 0.55))
-        c.setLineWidth(1.5 if outlined else 0.8)
+        c.setStrokeColor(hex_color(color) if outlined or overdue else tint(color, 0.55))
+        c.setLineWidth(1.5 if outlined or overdue else 0.8)
         if task.blocked and not ctx:
             c.setDash(3, 2)
         c.roundRect(x, y, BOX_W, BOX_H, 4, stroke=1, fill=1)
@@ -246,7 +252,7 @@ class FlowRow(Flowable):
         # Línea 1: número, estado, bloqueo/contexto
         c.setFillColor(hex_color(color))
         c.circle(x + 11, y + BOX_H - 10, 2.6, stroke=0, fill=1)
-        extra = " - contexto" if ctx else " - Nota modificada" if task.note_changed else " - Bloqueada" if task.blocked else ""
+        extra = " - contexto" if ctx else " - VENCIDA" if overdue else " - Nota nueva" if task.note_changed else " - Bloqueada" if task.blocked else ""
         c.setFillColor(MUTED)
         c.setFont("Helvetica-Bold", 6.8)
         c.drawString(x + 17, y + BOX_H - 12.3, fit(f"#{task.id}  {st['label']}{extra}", "Helvetica-Bold", 6.8, BOX_W - 24))
@@ -259,7 +265,8 @@ class FlowRow(Flowable):
         c.setFillColor(MUTED)
         c.setFont("Helvetica", 7)
         who = self.names.get(task.assigned_to_id, "")
-        c.drawString(x + 9, y + 6, fit(f"Resp.: {who}", "Helvetica", 7, BOX_W - 16))
+        due = f" - {fmt_day(task.due_on)}" if task.due_on and not ctx else ""
+        c.drawString(x + 9, y + 6, fit(f"Resp.: {who}{due}", "Helvetica", 7, BOX_W - 16))
 
     def _more(self, c, x, y, count):
         c.setStrokeColor(BORDER)
@@ -296,7 +303,8 @@ class FlowRow(Flowable):
 # --------------------------------------------------------------------------- documento
 
 def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, members_by_id,
-              statuses, include_done, team_id, team_name, tz_name):
+              statuses, include_done, team_id, team_name, tz_name,
+              state_name=None, state_match=None):
     try:
         tz = ZoneInfo(tz_name)
     except Exception:  # zona horaria inválida
@@ -321,7 +329,9 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
     def in_scope(task):
         return team_ids is None or task.assigned_to_id in team_ids
 
-    listed = [t for t, _ in own if in_scope(t) and (include_done or t.status != "completada")]
+    include_done = include_done or state_match is not None  # el estado elegido manda sobre la casilla
+    listed = [t for t, _ in own if in_scope(t) and (include_done or t.status != "completada")
+              and (state_match is None or state_match(t))]
 
     story = [Paragraph(f"Maxitareas - Reporte de tareas - {para_text(company.name)}", h1)]
     scope = "todas las tareas de la empresa" if is_admin else "solo tareas donde participa o lo mencionan"
@@ -329,7 +339,10 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
                f"Generado: {fmt_dt(now, tz)}"]
     if team_id is not None:
         filters.append(f"Equipo: <b>{para_text(team_name)}</b>")
-    filters.append("Incluye completadas" if include_done else f"Sin tareas en estado \"{para_text(statuses['completada']['label'])}\"")
+    if state_match is not None:
+        filters.append(f"Solo: <b>{para_text(state_name)}</b>")
+    else:
+        filters.append("Incluye completadas" if include_done else f"Sin tareas en estado \"{para_text(statuses['completada']['label'])}\"")
     story.append(Paragraph(" - ".join(filters), small))
     story.append(Spacer(1, 8))
 
@@ -337,7 +350,7 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
     counts = {k: sum(1 for t in listed if t.status == k) for k in statuses}
     summary = Table([[Paragraph(f"<b>{para_text(statuses[k]['label'])}</b><br/>{counts[k]}", cell) for k in statuses]
                      + [Paragraph(f"<b>Total</b><br/>{len(listed)}", cell)]],
-                    colWidths=[120] * (len(statuses) + 1))
+                    colWidths=[min(120, FRAME_W / (len(statuses) + 1))] * (len(statuses) + 1))
     style = [("BOX", (0, 0), (-1, -1), 0.5, BORDER), ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER),
              ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
              ("LEFTPADDING", (0, 0), (-1, -1), 8)]
@@ -353,7 +366,8 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
     groups = [g for g in build_groups(visible, processes_by_id)
               if any(not ctx for _, ctx in g["items"])
               and any(in_scope(t) for t, _ in g["items"])
-              and (include_done or not g["done"])]
+              and (include_done or not g["done"])
+              and (state_match is None or any(not ctx and state_match(t) for t, ctx in g["items"]))]
     if not groups:
         story.append(Paragraph("No hay procesos ni tareas ligadas por dependencias para mostrar.", small))
 
@@ -401,7 +415,7 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
     if not listed:
         story.append(Paragraph("No hay tareas para mostrar.", small))
     else:
-        head = ["#", "Asignada", "Tarea", "Responsable", "Asignó", "Proceso", "Depende de", "Estado"]
+        head = ["#", "Asignada", "Término", "Tarea", "Responsable", "Asignó", "Proceso", "Depende de", "Estado"]
         data = [[Paragraph(f"<b>{h}</b>", cell) for h in head]]
         row_styles = []
         for i, t in enumerate(listed, start=1):
@@ -409,22 +423,31 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
             title = f"<b>{para_text(t.title)}</b>"
             if t.description:
                 title += f"<br/><font size=7 color='#6b7385'>{para_text(t.description[:400])}</font>"
-            if t.note:
-                author = t.note_by.display if t.note_by else names.get(t.assigned_to_id, "")
-                title += (f"<br/><font size=7 color='#2249c7'><b>Nota de {para_text(author)}:</b> "
-                          f"{para_text(t.note[:600])}</font>")
+            if t.tags:
+                title += "<br/>" + " ".join(f"<font size=7 color='{tag.color}'><b>[{para_text(tag.name)}]</b></font>"
+                                            for tag in t.tags)
+            for n in t.notes[-5:]:
+                author = para_text(n.by.display if n.by else company.name)
+                title += (f"<br/><font size=7 color='#2249c7'><b>Nota de {author} ({fmt_dt(n.created_at, tz)}):</b> "
+                          f"{para_text(n.text[:600])}</font>")
             last = t.reviews[-1] if t.reviews else None
-            if last and last.kind == "devuelta" and last.comment:
-                title += (f"<br/><font size=7 color='#a04e00'><b>Corrección de "
+            if last and last.comment:
+                kind = {"devuelta": "Corrección de", "aprobada": "Aprobó"}.get(last.kind, "Al terminar,")
+                title += (f"<br/><font size=7 color='#a04e00'><b>{kind} "
                           f"{para_text(last.by.display if last.by else company.name)}:</b> "
                           f"{para_text(last.comment[:600])}</font>")
             proc = processes_by_id.get(t.process_id)
             state = para_text(st["label"]) + ("<br/><font size=6.5>Bloqueada</font>" if t.blocked else "")
             if t.note_changed:
-                state += "<br/><font size=6.5>Nota modificada</font>"
+                state += "<br/><font size=6.5>Nota nueva</font>"
+            if t.overdue:
+                state += f"<br/><font size=7 color='{OVERDUE}'>VENCIDA</font>"
+            elif t.late:
+                state += f"<br/><font size=6.5 color='{OVERDUE}'>Terminada tarde</font>"
             data.append([
                 Paragraph(str(t.id), cell),
                 Paragraph(fmt_dt(t.created_at, tz), cell),
+                Paragraph(fmt_day(t.due_on) or "-", cell),
                 Paragraph(title, cell),
                 Paragraph(para_text(names.get(t.assigned_to_id, "")), cell),
                 Paragraph(para_text(t.created_by.display if t.created_by else company.name), cell),
@@ -432,12 +455,13 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
                 Paragraph(", ".join(f"#{d.id}" for d in t.depends_on) or "-", cell),
                 Paragraph(state, cell_b),
             ])
-            look = statuses[t.look]["color"]
-            row_styles += [("BACKGROUND", (7, i), (7, i), colors.white if t.look in OUTLINED else tint(look, 0.16)),
-                           ("LINEBEFORE", (7, i), (7, i), 3, hex_color(look))]
+            look = OVERDUE if t.overdue else statuses[t.look]["color"]
+            plain_box = t.look in OUTLINED and not t.overdue
+            row_styles += [("BACKGROUND", (8, i), (8, i), colors.white if plain_box else tint(look, 0.16)),
+                           ("LINEBEFORE", (8, i), (8, i), 3, hex_color(look))]
             if i % 2 == 0:
-                row_styles.append(("BACKGROUND", (0, i), (6, i), colors.HexColor("#fafbfd")))
-        table = Table(data, colWidths=[30, 78, 216, 92, 84, 90, 58, 72], repeatRows=1)
+                row_styles.append(("BACKGROUND", (0, i), (7, i), colors.HexColor("#fafbfd")))
+        table = Table(data, colWidths=[28, 66, 56, 196, 82, 76, 84, 52, 80], repeatRows=1)
         table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef1f6")),
             ("LINEBELOW", (0, 0), (-1, 0), 0.8, MUTED),
@@ -447,26 +471,81 @@ def build_pdf(*, company, viewer_name, is_admin, visible, processes_by_id, membe
         ] + row_styles))
         story.append(table)
 
-    # ---------------------------------------------------------------- página
+    return render_document(story, company.name, viewer_name, "Reporte de tareas", now, tz)
+
+
+def render_document(story, company_name, author, title, now, tz) -> bytes:
+    """Arma el documento con encabezado y número de página."""
     def on_page(c, doc):
         c.saveState()
         c.setFont("Helvetica-Bold", 8.5)
         c.setFillColor(TEXT)
-        c.drawString(MARGIN_X, PAGE_H - 28, plain(company.name))
+        c.drawString(MARGIN_X, PAGE_H - 28, plain(company_name))
         c.setFont("Helvetica", 8)
         c.setFillColor(MUTED)
-        c.drawRightString(PAGE_W - MARGIN_X, PAGE_H - 28, f"Maxitareas - Reporte de tareas - {fmt_dt(now, tz)}")
+        c.drawRightString(PAGE_W - MARGIN_X, PAGE_H - 28, f"Maxitareas - {title} - {fmt_dt(now, tz)}")
         c.setStrokeColor(BORDER)
         c.line(MARGIN_X, PAGE_H - 34, PAGE_W - MARGIN_X, PAGE_H - 34)
         c.drawCentredString(PAGE_W / 2, 20, f"Página {doc.page}")
         c.restoreState()
 
     buf = BytesIO()
-    doc = BaseDocTemplate(buf, pagesize=(PAGE_W, PAGE_H), title=plain(f"Maxitareas - {company.name}"),
-                          author=plain(viewer_name), leftMargin=MARGIN_X, rightMargin=MARGIN_X,
+    doc = BaseDocTemplate(buf, pagesize=(PAGE_W, PAGE_H), title=plain(f"Maxitareas - {company_name}"),
+                          author=plain(author), leftMargin=MARGIN_X, rightMargin=MARGIN_X,
                           topMargin=MARGIN_TOP, bottomMargin=MARGIN_BOTTOM)
     frame = Frame(MARGIN_X, MARGIN_BOTTOM, FRAME_W, PAGE_H - MARGIN_TOP - MARGIN_BOTTOM, id="f",
                   leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     doc.addPageTemplates([PageTemplate(id="p", frames=[frame], onPage=on_page)])
     doc.build(story)
     return buf.getvalue()
+
+
+def build_report_pdf(report, tz_name) -> bytes:
+    """Reporte de rendimiento (ver reportes.py)."""
+    tz, now = ZoneInfo(tz_name), datetime.now(timezone.utc)
+    base = ParagraphStyle("base", fontName="Helvetica", fontSize=9, leading=12, textColor=TEXT)
+    small = ParagraphStyle("small", parent=base, fontSize=8, leading=10.5, textColor=MUTED)
+    h1 = ParagraphStyle("h1", parent=base, fontName="Helvetica-Bold", fontSize=17, leading=21, spaceAfter=2)
+    h2 = ParagraphStyle("h2", parent=base, fontName="Helvetica-Bold", fontSize=12.5, leading=16, spaceBefore=12, spaceAfter=6)
+    big = ParagraphStyle("big", parent=base, fontName="Helvetica-Bold", fontSize=30, leading=34)
+
+    def day(value):
+        return fmt_day(datetime.fromisoformat(value).date()) if value else None
+
+    def score(value):
+        return "Sin calificación" if value is None else f"{value} / 100"
+
+    def grid(rows, widths):
+        table = Table([[Paragraph(f"<b>{h}</b>", small) for h in rows[0]]]
+                      + [[Paragraph(para_text(v), base) for v in r] for r in rows[1:]], colWidths=widths, repeatRows=1)
+        table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef1f6")),
+                                   ("LINEBELOW", (0, 0), (-1, -1), 0.4, BORDER), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        table.hAlign = "LEFT"
+        return table
+
+    start, end = day(report["start"]), day(report["end"])
+    span = f"del {start} al {end}" if start and end else f"desde el {start}" if start else f"hasta el {end}" if end else "todas las fechas"
+    story = [Paragraph(f"Reporte de rendimiento - {para_text(report['company']['name'])}", h1),
+             Paragraph(f"Periodo: {span} - Generado: {fmt_dt(now, tz)}", small), Spacer(1, 10),
+             Paragraph(score(report["score"]), big), Spacer(1, 4),
+             Paragraph(f"<b>{report['on_time']}</b> a tiempo - <b>{report['late']}</b> fuera de tiempo "
+                       f"({report['overdue']} sin completar) - {report['waiting']} en plazo o en revisión - "
+                       f"{report['undated']} sin fecha de término", base), Spacer(1, 4),
+             Paragraph("Calificación = 100 x a tiempo / (a tiempo + fuera de tiempo). Si la tarea pasa por revisión cuenta "
+                       "el día en que se envió. No cuentan las tareas sin fecha de término ni las que siguen en plazo o en revisión.", small),
+             Paragraph("Por persona", h2)]
+    if report["members"]:
+        story.append(grid([["Persona", "Equipo", "Calificación", "A tiempo", "Fuera de tiempo", "En plazo o revisión", "Sin fecha"]]
+                          + [[f"{m['display']} ({m['name']})", m["team"] or "-", score(m["score"]), m["on_time"], m["late"],
+                              m["waiting"], m["undated"]] for m in report["members"]], [190, 100, 100, 70, 90, 100, 70]))
+    else:
+        story.append(Paragraph("No hay tareas en este periodo.", small))
+    story.append(Paragraph("Tareas fuera de tiempo", h2))
+    if report["late_tasks"]:
+        story.append(grid([["#", "Tarea", "Responsable", "Asignó", "Fecha de término", "Se terminó", "Días tarde"]]
+                          + [[t["id"], t["title"], t["who"], t["by"], day(t["due_on"]),
+                              fmt_date(datetime.fromisoformat(t["finished_at"]), tz) if t["finished_at"] else "Sin terminar", t["days"]]
+                             for t in report["late_tasks"]], [36, 240, 110, 100, 84, 84, 66]))
+    else:
+        story.append(Paragraph("Ninguna.", small))
+    return render_document(story, report["company"]["name"], "Maxitareas", "Reporte de rendimiento", now, tz)

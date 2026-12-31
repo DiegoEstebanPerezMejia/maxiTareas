@@ -54,20 +54,20 @@ CSV = ("clave,articulo,p1,p2,p3,p4,p5,p6,p7,p8\n"
        "A4,Precio malo,abc,1,1,1,1,1,1,1\n"
        "A5,Faltan columnas,1\n"
        "a1,Repetido,1,1,1,1,1,1,1,1\n")
-r = upload(adm, P + "/csv", CSV)
+r = upload(adm, P + "/archivo", CSV)
 ok(r.json["created"] == 3 and r.json["error_count"] == 3 and not r.json["imported"], "revisión del CSV: 3 nuevos y 3 errores")
 ok(adm.get(P).json["total"] == 0, "la revisión no guarda nada")
-r = upload(adm, P + "/csv", CSV, confirmar="1")
+r = upload(adm, P + "/archivo", CSV, confirmar="1")
 ok(r.json["imported"] and adm.get(P).json["total"] == 3, "carga confirmada")
 prod = {p["sku"]: p for p in adm.get(P).json["items"]}
 ok(prod["A1"]["prices"] == [1250.5, 2, 3, 4, 5, 6, 7, 8] and prod["A1"]["name"] == "Tornillo, 1/4", "10 campos: clave, artículo y 8 precios")
 excel = "Clave;Artículo;1;2;3;4;5;6;7;8\r\na2;Tuerca de años;10,50;9;8;7;6;5;4;3\r\n".encode("cp1252")
-r = upload(adm, P + "/csv", excel, confirmar="1")
+r = upload(adm, P + "/archivo", excel, confirmar="1")
 ok(r.json["updated"] == 1 and r.json["created"] == 0, "CSV de Excel en español (; y coma decimal) actualiza por clave")
 p2 = adm.get(P + "?q=años").json["items"][0]
 ok(p2["prices"][0] == 10.5 and p2["id"] == prod["A2"]["id"], "conserva acentos y el mismo producto")
-ok(upload(adm, P + "/csv", b"PK\x03\x04xxxx").status_code == 400, "un .xlsx se rechaza con explicación")
-ok(upload(adm, P + "/csv", b"").status_code == 400, "archivo vacío rechazado")
+ok(upload(adm, P + "/archivo", b"PK\x03\x04xxxx").status_code == 400, "un .xlsx se rechaza con explicación")
+ok(upload(adm, P + "/archivo", b"").status_code == 400, "archivo vacío rechazado")
 r = adm.post(P, json={"sku": "M1", "name": "Manual", "prices": ["20", "19", "", "", "", "", "", ""]}, headers=H)
 ok(r.status_code == 201, "alta manual")
 man = r.json["id"]

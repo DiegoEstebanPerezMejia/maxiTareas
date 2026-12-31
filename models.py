@@ -1,8 +1,10 @@
 """Modelos de base de datos (PostgreSQL en Neon, SQLite en local)."""
 import copy
 import json
+import os
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import inspect, text
@@ -13,8 +15,17 @@ db = SQLAlchemy()
 # Ciclo de una tarea: pendiente -> en_proceso -> revision -> completada (aprobada por quien la asignó).
 # Si no pasa la revisión queda en "correccion" y se puede volver a enviar las veces necesarias.
 STATUSES = ("pendiente", "en_proceso", "revision", "correccion", "completada")
+# Entre "en_proceso" y "revision" cada empresa puede agregar estados propios (claves c1, c2...):
+# son etapas de trabajo abiertas, con las mismas reglas que "en_proceso".
+CUSTOM_STATUS = re.compile(r"c\d+")
+MAX_CUSTOM_STATUSES = 15
+DEFAULT_TZ = os.environ.get("DEFAULT_TIMEZONE", "America/Mexico_City")
+# Estados del pedido iniciales; la cuenta maestra los cambia: (nombre, emoji, ¿cuenta como terminado?)
+DEFAULT_ORDER_STAGES = (("En preparación", "📦📦", False), ("En tránsito", "🚚", False),
+                        ("Entregado", "📦✅", True), ("Firmado", "✍️", True))
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
-PRICE_LISTS = 8  # precios por producto; a cada cliente le corresponde uno
+PRICE_LISTS = 20  # máximo de precios por producto; cada empresa usa los que necesite (price_count)
+PRODUCT_TEXTS = ("family", "subfamily", "category1", "category2", "kind")
 ORDER_STATUSES = ("recibido", "en_proceso", "completado")  # además de "cancelado"
 DEFAULT_ORDER_CONFIG = {
     "auto_process": False,             # crear el proceso en cuanto llega el pedido
@@ -22,6 +33,11 @@ DEFAULT_ORDER_CONFIG = {
     "process_name": "Pedido {folio} - {cliente}",
     "show_in_timeline": True,          # mostrar sus tareas en la línea de tiempo
     "fallback_assignee_id": None,      # responsable de los pasos sin responsable sugerido
+    "price_count": 8,                  # cuántos precios maneja la empresa (1 a 20)
+    "price_names": {},                 # nombre de cada precio: {"1": "Público"}
+    "hide_prices": False,              # valor inicial para clientes nuevos
+    "deduct_stock": True,              # lo surtido en un pedido sale del inventario
+    "warehouse_id": None,              # almacén del que salen los pedidos
 }
 DEFAULT_STATUS_CONFIG = {
     "pendiente": {"label": "Pendiente", "color": "#d64545"},
@@ -41,6 +57,12 @@ def iso(dt):
     if dt is None:
         return None
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).isoformat()
+
+
+def local_date(dt=None) -> date:
+    """Día calendario en la zona horaria del sistema (hoy, si no se indica fecha)."""
+    dt = dt or utcnow()
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo(DEFAULT_TZ)).date()
 
 
 class PasswordMixin:
@@ -65,6 +87,9 @@ class Company(PasswordMixin, db.Model):
     allow_peer_assign = db.Column(db.Boolean, nullable=False, default=False)
     # Nombres y colores propios de los estados (JSON). None = valores por defecto.
     status_config = db.Column(db.Text, nullable=True)
+    # Los decide la cuenta maestra: pedir siempre fecha de término y dejar ver el reporte de rendimiento.
+    require_due = db.Column(db.Boolean, nullable=False, default=False)
+    report_admin = db.Column(db.Boolean, nullable=False, default=False)
     # Configuración de pedidos (JSON). None = valores por defecto.
     order_config = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
@@ -73,13 +98,22 @@ class Company(PasswordMixin, db.Model):
                               cascade="all, delete-orphan")
 
     def statuses(self) -> dict:
-        cfg = copy.deepcopy(DEFAULT_STATUS_CONFIG)
+        """Estados en el orden en que se muestran, con los propios de la empresa después de "en_proceso"."""
         try:
             saved = json.loads(self.status_config) if self.status_config else {}
         except ValueError:
             saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        base = copy.deepcopy(DEFAULT_STATUS_CONFIG)
+        own = {k: {"label": "Estado", "color": "#64748b", "custom": True} for k in saved if CUSTOM_STATUS.fullmatch(k)}
+        cfg = {}
+        for key, item in base.items():
+            if key == "revision":
+                cfg.update(own)
+            cfg[key] = item
         for key, item in cfg.items():
-            custom = saved.get(key) if isinstance(saved, dict) else None
+            custom = saved.get(key)
             if not isinstance(custom, dict):
                 continue
             label = custom.get("label")
@@ -107,6 +141,9 @@ class Company(PasswordMixin, db.Model):
             "username": self.username,
             "active": self.active,
             "allow_peer_assign": self.allow_peer_assign,
+            "require_due": self.require_due,
+            "report_admin": self.report_admin,
+            "report_members": sum(1 for m in self.members if m.can_report and m.active),
             "members": len(self.members),
             "active_members": sum(1 for m in self.members if m.active),
             "created_at": iso(self.created_at),
@@ -141,6 +178,12 @@ class Member(PasswordMixin, db.Model):
     manager_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
     # Excepción: puede asignar tareas a cualquier miembro de la empresa (p. ej. coordinación).
     can_assign_all = db.Column(db.Boolean, nullable=False, default=False)
+    # Permisos que da la empresa en Pedidos -> Usuarios.
+    order_access = db.Column(db.String(10), nullable=False, default="no")  # no | ver | editar
+    can_purchase = db.Column(db.Boolean, nullable=False, default=False)  # compras de inventario
+    can_adjust = db.Column(db.Boolean, nullable=False, default=False)  # ajustes de entrada y salida
+    can_report = db.Column(db.Boolean, nullable=False, default=False)  # ver el reporte; lo da la cuenta maestra
+    color = db.Column(db.String(7), nullable=True)  # color de su icono con iniciales
     # Apodo visible en el tablero y usado para @menciones (único dentro de la empresa).
     alias = db.Column(db.String(40), nullable=True)
     # Número de acceso de una versión anterior (ya no se usa para entrar; se conserva).
@@ -155,11 +198,12 @@ class Member(PasswordMixin, db.Model):
 
     def to_dict(self, include_login: bool = False):
         data = {"id": self.id, "name": self.name, "alias": self.alias or self.username,
-                "display": self.display, "active": self.active,
+                "display": self.display, "active": self.active, "color": self.color,
                 "team_id": self.team_id, "team_name": self.team.name if self.team else None,
                 "manager_id": self.manager_id, "can_assign_all": self.can_assign_all}
         if include_login:  # el usuario de acceso solo lo ve la cuenta de la empresa
-            data["username"] = self.username
+            data.update(username=self.username, order_access=self.order_access,
+                        can_purchase=self.can_purchase, can_adjust=self.can_adjust)
         return data
 
 
@@ -216,11 +260,13 @@ class ProcessTemplateStep(db.Model):
                                     nullable=True)
     # Si es False, el paso no espera a la etapa anterior (puede empezar de inmediato).
     requires_previous = db.Column(db.Boolean, nullable=False, default=True)
+    # Plazo sugerido: días desde que se agrega el proceso hasta su fecha de término.
+    due_days = db.Column(db.Integer, nullable=True)
 
     def to_dict(self):
         return {"id": self.id, "position": self.position, "stage": self.stage, "title": self.title,
                 "description": self.description or "", "default_assignee_id": self.default_assignee_id,
-                "requires_previous": self.requires_previous}
+                "requires_previous": self.requires_previous, "due_days": self.due_days}
 
 
 class Process(db.Model):
@@ -256,6 +302,27 @@ task_dependencies = db.Table(
 )
 
 
+task_tags = db.Table(
+    "task_tags",
+    db.Column("task_id", db.Integer, db.ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True),
+    db.Column("tag_id", db.Integer, db.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class Tag(db.Model):
+    """Etiqueta de color para tareas (p. ej. prioridad). La define la empresa."""
+    __tablename__ = "tags"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey("companies.id", ondelete="CASCADE"),
+                           nullable=False, index=True)
+    name = db.Column(db.String(40), nullable=False)
+    color = db.Column(db.String(7), nullable=False, default="#64748b")
+
+    def to_dict(self):
+        return {"id": self.id, "name": self.name, "color": self.color}
+
+
 class Task(db.Model):
     __tablename__ = "tasks"
 
@@ -277,19 +344,21 @@ class Task(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, index=True)
     updated_at = db.Column(db.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     completed_at = db.Column(db.DateTime(timezone=True), nullable=True)
-    # Nota o comentario de la persona asignada.
+    due_on = db.Column(db.Date, nullable=True, index=True)  # fecha de término; None = sin vencimiento
+    # Nota única de versiones anteriores: migrate() la pasa a TaskNote.
     note = db.Column(db.Text, nullable=True)
     note_by_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)
     note_updated_at = db.Column(db.DateTime(timezone=True), nullable=True)
-    # La nota cambió después de enviarse a revisión (o de aprobarse) y falta que la revisen.
+    # La persona asignada agregó o quitó una nota después de enviarse a revisión (o de aprobarse) y falta que la revisen.
     note_changed = db.Column(db.Boolean, nullable=False, default=False)
 
     assigned_to = db.relationship("Member", foreign_keys=[assigned_to_id])
     created_by = db.relationship("Member", foreign_keys=[created_by_id])
-    note_by = db.relationship("Member", foreign_keys=[note_by_id])
     process = db.relationship("Process", backref=db.backref("tasks", lazy="select"))
     reviews = db.relationship("TaskReview", order_by="TaskReview.id", cascade="all, delete-orphan",
                               lazy="selectin")
+    notes = db.relationship("TaskNote", order_by="TaskNote.id", cascade="all, delete-orphan", lazy="selectin")
+    tags = db.relationship("Tag", secondary=task_tags, order_by="Tag.name", lazy="selectin")
     mentions = db.relationship("Member", secondary=task_mentions, lazy="selectin")
     depends_on = db.relationship(
         "Task", secondary=task_dependencies,
@@ -313,6 +382,39 @@ class Task(db.Model):
         """Estado con el que se pinta: una nota modificada se ve como "correccion" (naranja)."""
         return "correccion" if self.note_changed else self.status
 
+    @property
+    def finished_at(self):
+        """Cuándo terminó la persona asignada. Si pasa por revisión cuenta el envío, no lo que
+        tarde quien revisa; si se devolvió, cuenta el primer envío posterior a la devolución."""
+        if self.status not in ("revision", "completada"):
+            return None
+        sent = None
+        for r in self.reviews:
+            if r.kind == "devuelta":
+                sent = None
+            elif r.kind == "enviada" and sent is None:
+                sent = r.created_at
+        return sent or self.completed_at
+
+    @property
+    def late(self) -> bool:
+        """Tiene fecha de término y se terminó después, o ya pasó y sigue sin terminarse."""
+        if self.due_on is None:
+            return False
+        done = self.finished_at
+        return local_date(done) > self.due_on
+
+    @property
+    def overdue(self) -> bool:
+        """Vencida: tarde y todavía sin completar."""
+        return self.status != "completada" and self.late
+
+    def role_of(self, member_id) -> str:
+        """Papel de quien escribe una nota: quien asignó, quien la realiza o la empresa."""
+        if member_id == self.created_by_id:
+            return "asigna"
+        return "realiza" if member_id == self.assigned_to_id else "empresa" if member_id is None else "otro"
+
     def to_dict(self, company_name: str = "Empresa"):
         return {
             "id": self.id,
@@ -330,9 +432,12 @@ class Task(db.Model):
             "from_preset": self.preset_id is not None,
             "created_at": iso(self.created_at),
             "completed_at": iso(self.completed_at),
-            "note": self.note or "",
-            "note_by_name": self.note_by.display if self.note_by else None,
-            "note_updated_at": iso(self.note_updated_at),
+            "due_on": self.due_on.isoformat() if self.due_on else None,
+            "overdue": self.overdue,
+            "late": self.late,
+            "tags": [t.to_dict() for t in self.tags],
+            "notes": [{"id": n.id, "by_id": n.by_id, "by": n.by.display if n.by else company_name,
+                       "role": self.role_of(n.by_id), "text": n.text, "at": iso(n.created_at)} for n in self.notes],
             "note_changed": self.note_changed,
             "needs_review": self.needs_review,
             "look": self.look,
@@ -341,13 +446,26 @@ class Task(db.Model):
         }
 
 
+class TaskNote(db.Model):
+    """Nota en una tarea: la pueden dejar quien la asignó, quien la realiza o la empresa."""
+    __tablename__ = "task_notes"
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.Integer, db.ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    by_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)  # None = empresa
+    text = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
+
+    by = db.relationship("Member")
+
+
 class TaskReview(db.Model):
     """Historial de revisión: cada envío, aprobación o devolución de una tarea."""
     __tablename__ = "task_reviews"
 
     id = db.Column(db.Integer, primary_key=True)
     task_id = db.Column(db.Integer, db.ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
-    kind = db.Column(db.String(12), nullable=False)  # enviada | aprobada | devuelta
+    kind = db.Column(db.String(12), nullable=False)  # enviada | aprobada | devuelta | terminada
     by_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)  # None = empresa
     comment = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
@@ -364,7 +482,8 @@ class Customer(PasswordMixin, db.Model):
                            nullable=False, index=True)
     name = db.Column(db.String(150), nullable=False)
     username = db.Column(db.String(80), unique=True, nullable=False, index=True)
-    price_list = db.Column(db.Integer, nullable=False, default=1)  # 1 a 8
+    price_list = db.Column(db.Integer, nullable=False, default=1)  # 1 a 20
+    hide_prices = db.Column(db.Boolean, nullable=False, default=False)
     active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
 
@@ -372,11 +491,11 @@ class Customer(PasswordMixin, db.Model):
 
     def to_dict(self):
         return {"id": self.id, "name": self.name, "username": self.username,
-                "price_list": self.price_list, "active": self.active}
+                "price_list": self.price_list, "hide_prices": self.hide_prices, "active": self.active}
 
 
 class Product(db.Model):
-    """Producto del catálogo de una empresa: clave, artículo y 8 precios."""
+    """Producto del catálogo de una empresa, con hasta 20 precios."""
     __tablename__ = "products"
     __table_args__ = (db.UniqueConstraint("company_id", "sku_key", name="uq_product_company_sku"),)
 
@@ -386,14 +505,21 @@ class Product(db.Model):
     sku = db.Column(db.String(60), nullable=False)
     sku_key = db.Column(db.String(60), nullable=False)  # clave en mayúsculas, para comparar
     name = db.Column(db.String(250), nullable=False)
-    price1 = db.Column(db.Numeric(14, 4), nullable=True)
-    price2 = db.Column(db.Numeric(14, 4), nullable=True)
-    price3 = db.Column(db.Numeric(14, 4), nullable=True)
-    price4 = db.Column(db.Numeric(14, 4), nullable=True)
-    price5 = db.Column(db.Numeric(14, 4), nullable=True)
-    price6 = db.Column(db.Numeric(14, 4), nullable=True)
-    price7 = db.Column(db.Numeric(14, 4), nullable=True)
-    price8 = db.Column(db.Numeric(14, 4), nullable=True)
+    family = db.Column(db.String(120), nullable=True)
+    subfamily = db.Column(db.String(120), nullable=True)
+    category1 = db.Column(db.String(120), nullable=True)
+    category2 = db.Column(db.String(120), nullable=True)
+    kind = db.Column(db.String(120), nullable=True)  # tipo
+    cost = db.Column(db.Numeric(14, 4), nullable=True)  # por unidad de venta, sin impuestos
+    for _n in range(1, PRICE_LISTS + 1):  # price1 ... price20
+        locals()[f"price{_n}"] = db.Column(db.Numeric(14, 4), nullable=True)
+    del _n
+    # Datos de compra: se recuerdan de la última compra para no volver a capturarlos.
+    unit = db.Column(db.String(20), nullable=False, default="PZA")  # unidad de venta
+    purchase_unit = db.Column(db.String(20), nullable=True)
+    factor = db.Column(db.Numeric(14, 4), nullable=False, default=1)  # unidades de venta por unidad de compra
+    iva_rate = db.Column(db.Numeric(5, 2), nullable=False, default=0)
+    ieps_rate = db.Column(db.Numeric(5, 2), nullable=False, default=0)
     active = db.Column(db.Boolean, nullable=False, default=True)
     updated_at = db.Column(db.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -406,14 +532,119 @@ class Product(db.Model):
         value = getattr(self, f"price{number}")
         return value if value else None
 
-    def set_prices(self, values) -> None:
-        for i in range(PRICE_LISTS):
-            setattr(self, f"price{i + 1}", values[i])
+    def to_dict(self, price_count: int):
+        prices = [getattr(self, f"price{i + 1}") for i in range(price_count)]
+        return {"id": self.id, "sku": self.sku, "name": self.name, "active": self.active,
+                **{f: getattr(self, f) or "" for f in PRODUCT_TEXTS}, "unit": self.unit,
+                "cost": None if self.cost is None else float(self.cost),
+                "prices": [None if p is None else float(p) for p in prices]}
+
+
+class Warehouse(db.Model):
+    """Almacén o tienda donde hay existencias."""
+    __tablename__ = "warehouses"
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey("companies.id", ondelete="CASCADE"),
+                           nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    active = db.Column(db.Boolean, nullable=False, default=True)
 
     def to_dict(self):
-        prices = [getattr(self, f"price{i + 1}") for i in range(PRICE_LISTS)]
-        return {"id": self.id, "sku": self.sku, "name": self.name, "active": self.active,
-                "prices": [None if p is None else float(p) for p in prices]}
+        return {"id": self.id, "name": self.name, "active": self.active}
+
+
+class Stock(db.Model):
+    """Existencia de un producto en un almacén, en unidades de venta."""
+    __tablename__ = "stock"
+
+    product_id = db.Column(db.Integer, db.ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id", ondelete="CASCADE"), primary_key=True)
+    quantity = db.Column(db.Numeric(16, 3), nullable=False, default=0)
+
+
+class StockMovement(db.Model):
+    """Movimiento de almacén: compra, ajuste de entrada o salida, o surtido de un pedido."""
+    __tablename__ = "stock_movements"
+    __table_args__ = (db.UniqueConstraint("company_id", "folio", name="uq_movement_company_folio"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey("companies.id", ondelete="CASCADE"),
+                           nullable=False, index=True)
+    folio = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(12), nullable=False)
+    warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id", ondelete="CASCADE"), nullable=False)
+    order_id = db.Column(db.Integer, db.ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
+    moved_on = db.Column(db.Date, nullable=False)
+    document = db.Column(db.String(60), default="")
+    reference = db.Column(db.String(60), default="")
+    register = db.Column(db.String(20), default="")  # caja
+    supplier_code = db.Column(db.String(40), default="")
+    supplier_name = db.Column(db.String(150), default="")
+    notes = db.Column(db.Text, default="")
+    subtotal = db.Column(db.Numeric(16, 2), nullable=False, default=0)
+    discount = db.Column(db.Numeric(16, 2), nullable=False, default=0)
+    ieps = db.Column(db.Numeric(16, 2), nullable=False, default=0)
+    iva = db.Column(db.Numeric(16, 2), nullable=False, default=0)
+    fpgc = db.Column(db.Numeric(16, 2), nullable=False, default=0)
+    total = db.Column(db.Numeric(16, 2), nullable=False, default=0)
+    by_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)  # None = empresa
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, index=True)
+
+    warehouse = db.relationship("Warehouse")
+    order = db.relationship("Order")
+    by = db.relationship("Member")
+    items = db.relationship("StockMovementItem", order_by="StockMovementItem.position",
+                            cascade="all, delete-orphan")
+
+
+class StockMovementItem(db.Model):
+    __tablename__ = "stock_movement_items"
+
+    id = db.Column(db.Integer, primary_key=True)
+    movement_id = db.Column(db.Integer, db.ForeignKey("stock_movements.id", ondelete="CASCADE"),
+                            nullable=False, index=True)
+    product_id = db.Column(db.Integer, db.ForeignKey("products.id", ondelete="SET NULL"),
+                           nullable=True, index=True)
+    position = db.Column(db.Integer, nullable=False, default=0)
+    sku = db.Column(db.String(60), nullable=False)
+    name = db.Column(db.String(250), nullable=False)
+    quantity = db.Column(db.Numeric(14, 3), nullable=False)
+    unit = db.Column(db.String(20), nullable=False, default="PZA")
+    factor = db.Column(db.Numeric(14, 4), nullable=False, default=1)
+    cost = db.Column(db.Numeric(14, 4), nullable=False, default=0)
+    amount = db.Column(db.Numeric(16, 2), nullable=False, default=0)
+    iva_rate = db.Column(db.Numeric(5, 2), nullable=False, default=0)
+    ieps_rate = db.Column(db.Numeric(5, 2), nullable=False, default=0)
+    stock_after = db.Column(db.Numeric(16, 3), nullable=False, default=0)
+
+
+class OrderStage(db.Model):
+    """Estado del pedido (en preparación, en tránsito...). Los define la cuenta maestra para todas las empresas."""
+    __tablename__ = "order_stages"
+
+    id = db.Column(db.Integer, primary_key=True)
+    position = db.Column(db.Integer, nullable=False, default=0)
+    name = db.Column(db.String(40), nullable=False)
+    emoji = db.Column(db.String(32), nullable=False, default="")
+    closes = db.Column(db.Boolean, nullable=False, default=False)  # el pedido cuenta como terminado
+    active = db.Column(db.Boolean, nullable=False, default=True)  # al eliminarlo se conserva para los pedidos que lo usan
+
+    def to_dict(self):
+        return {"id": self.id, "name": self.name, "emoji": self.emoji, "closes": self.closes}
+
+
+class OrderStageLog(db.Model):
+    """Cuándo pasó un pedido por cada estado y quién lo cambió."""
+    __tablename__ = "order_stage_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
+    stage_id = db.Column(db.Integer, db.ForeignKey("order_stages.id", ondelete="SET NULL"), nullable=True)
+    by_id = db.Column(db.Integer, db.ForeignKey("members.id", ondelete="SET NULL"), nullable=True)  # None = empresa
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
+
+    by = db.relationship("Member")
 
 
 class Order(db.Model):
@@ -429,14 +660,21 @@ class Order(db.Model):
     # Estado manual; si el pedido tiene proceso, el estado se calcula de sus tareas.
     status = db.Column(db.String(20), nullable=False, default="recibido")
     cancelled_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    # Estado elegido a mano (en preparación, en tránsito...); tiene prioridad sobre el avance del proceso.
+    stage_id = db.Column(db.Integer, db.ForeignKey("order_stages.id", ondelete="SET NULL"), nullable=True)
     notes = db.Column(db.Text, default="")
     total = db.Column(db.Numeric(16, 2), nullable=False, default=0)
     process_id = db.Column(db.Integer, db.ForeignKey("processes.id", ondelete="SET NULL"),
                            nullable=True, index=True)
     # Motivo por el que no se pudo crear el proceso automático.
     process_error = db.Column(db.Text, nullable=True)
+    # Almacén del que salió lo surtido y tarea para comprar los faltantes.
+    warehouse_id = db.Column(db.Integer, db.ForeignKey("warehouses.id", ondelete="SET NULL"), nullable=True)
+    purchase_task_id = db.Column(db.Integer, db.ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), default=utcnow, index=True)
 
+    stage = db.relationship("OrderStage", lazy="joined")
+    stage_log = db.relationship("OrderStageLog", order_by="OrderStageLog.id", cascade="all, delete-orphan")
     customer = db.relationship("Customer")
     process = db.relationship("Process", backref=db.backref("order", uselist=False, lazy="selectin"))
     items = db.relationship("OrderItem", order_by="OrderItem.position", cascade="all, delete-orphan")
@@ -445,6 +683,8 @@ class Order(db.Model):
     def current_status(self) -> str:
         if self.cancelled_at:
             return "cancelado"
+        if self.stage:
+            return "completado" if self.stage.closes else "en_proceso"
         tasks = self.process.tasks if self.process else []
         if not tasks:
             return self.status
@@ -467,6 +707,8 @@ class OrderItem(db.Model):
     quantity = db.Column(db.Numeric(14, 3), nullable=False)
     unit_price = db.Column(db.Numeric(14, 4), nullable=False)
     subtotal = db.Column(db.Numeric(16, 2), nullable=False)
+    supplied = db.Column(db.Numeric(14, 3), nullable=True)  # lo que se tuvo; None = sin revisar
+    stock_taken = db.Column(db.Numeric(14, 3), nullable=False, default=0)  # lo ya descontado del inventario
 
 
 class LoginFailure(db.Model):
@@ -497,6 +739,29 @@ NEW_COLUMNS = [
     ("process_template_steps", "requires_previous", "BOOLEAN NOT NULL DEFAULT TRUE"),
     ("companies", "order_config", "TEXT"),
     ("tasks", "note_changed", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("members", "order_access", "VARCHAR(10) NOT NULL DEFAULT 'no'"),
+    ("members", "can_purchase", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("members", "can_adjust", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("customers", "hide_prices", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    *[("products", column, "VARCHAR(120)") for column in PRODUCT_TEXTS],
+    ("products", "cost", "NUMERIC(14, 4)"),
+    *[("products", f"price{n}", "NUMERIC(14, 4)") for n in range(9, PRICE_LISTS + 1)],
+    ("products", "unit", "VARCHAR(20) NOT NULL DEFAULT 'PZA'"),
+    ("products", "purchase_unit", "VARCHAR(20)"),
+    ("products", "factor", "NUMERIC(14, 4) NOT NULL DEFAULT 1"),
+    ("products", "iva_rate", "NUMERIC(5, 2) NOT NULL DEFAULT 0"),
+    ("products", "ieps_rate", "NUMERIC(5, 2) NOT NULL DEFAULT 0"),
+    ("orders", "warehouse_id", "INTEGER REFERENCES warehouses(id) ON DELETE SET NULL"),
+    ("orders", "purchase_task_id", "INTEGER REFERENCES tasks(id) ON DELETE SET NULL"),
+    ("order_items", "supplied", "NUMERIC(14, 3)"),
+    ("order_items", "stock_taken", "NUMERIC(14, 3) NOT NULL DEFAULT 0"),
+    ("companies", "require_due", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("companies", "report_admin", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("members", "can_report", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("members", "color", "VARCHAR(7)"),
+    ("tasks", "due_on", "DATE"),
+    ("process_template_steps", "due_days", "INTEGER"),
+    ("orders", "stage_id", "INTEGER REFERENCES order_stages(id) ON DELETE SET NULL"),
     ("processes", "show_in_timeline", "BOOLEAN NOT NULL DEFAULT TRUE"),
 ]
 
@@ -514,3 +779,13 @@ def migrate() -> None:
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_members_login_number ON members (login_number)"))
         # Miembros de versiones anteriores: su alias inicial es su usuario.
         conn.execute(text("UPDATE members SET alias = username WHERE alias IS NULL"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tasks_due_on ON tasks (due_on)"))
+        # La nota única de cada tarea pasa a ser la primera de su lista de notas.
+        conn.execute(text("INSERT INTO task_notes (task_id, by_id, text, created_at) "
+                          "SELECT id, COALESCE(note_by_id, assigned_to_id), note, COALESCE(note_updated_at, created_at) "
+                          "FROM tasks WHERE note IS NOT NULL AND note <> ''"))
+        conn.execute(text("UPDATE tasks SET note = NULL WHERE note IS NOT NULL"))
+        if not conn.execute(text("SELECT COUNT(*) FROM order_stages")).scalar():
+            conn.execute(db.insert(OrderStage), [
+                {"position": i, "name": name, "emoji": emoji, "closes": closes, "active": True}
+                for i, (name, emoji, closes) in enumerate(DEFAULT_ORDER_STAGES)])
