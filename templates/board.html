@@ -7,7 +7,7 @@
   <div class="brand"><span class="logo">✓</span> {{ app_name }} <span class="brand-company">{{ company.name }}</span></div>
   <div class="topbar-right">
     {% if access.inventory %}<button type="button" class="btn btn-ghost" data-movement title="Registrar una compra o un ajuste de inventario (Ctrl + M)">+ Movimiento</button>{% endif %}
-    {% if me and (access.orders or access.inventory) %}<a class="btn btn-ghost" title="Pedidos e inventario que puedes usar" href="{{ url_for('company_orders') }}">{{ "Pedidos" if access.orders else "Inventario" }}</a>{% endif %}
+    {% if me and (access.orders or access.inventory or access.documents) %}<a class="btn btn-ghost" title="Pedidos, inventario y documentos que puedes usar" href="{{ url_for('company_orders') }}">{{ "Pedidos" if access.orders else "Inventario" if access.inventory else "Documentos" }}</a>{% endif %}
     {% if is_admin %}<a title="Ver pedidos, productos y clientes" class="btn btn-ghost" href="{{ url_for('company_orders') }}">Pedidos{% if new_orders %} <span class="count-badge" title="Pedidos por atender">{{ new_orders }}</span>{% endif %}</a>
     <a title="Miembros, equipos, estados y procesos" class="btn btn-ghost" href="{{ url_for('company_admin') }}">Administrar</a>{% endif %}
     {% if access.report %}<a class="btn btn-ghost" title="Tareas a tiempo y fuera de tiempo, con calificación" href="{{ url_for('performance_report') }}">Reporte</a>{% endif %}

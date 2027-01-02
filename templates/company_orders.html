@@ -18,7 +18,8 @@
   <div class="view-switch" role="group" aria-label="Sección">
     {% if access.orders %}<button type="button" class="seg-btn" title="Pedidos recibidos y su avance" data-tab="pedidos" aria-pressed="true">Pedidos</button>{% endif %}
     {% if access.admin %}<button type="button" class="seg-btn" title="Catálogo y precios" data-tab="productos" aria-pressed="false">Productos</button>{% endif %}
-    {% if access.inventory %}<button type="button" class="seg-btn" title="Existencias, compras y ajustes" data-tab="inventario" aria-pressed="false">Inventario</button>{% endif %}
+    {% if access.inventory %}<button type="button" class="seg-btn" title="Existencias por almacén" data-tab="inventario" aria-pressed="false">Inventario</button>{% endif %}
+    {% if access.documents %}<button type="button" class="seg-btn" title="Consultar los documentos de los movimientos de almacén" data-tab="documentos" aria-pressed="false">Documentos</button>{% endif %}
     {% if access.admin %}<button type="button" class="seg-btn" title="Cuentas de clientes y su lista de precios" data-tab="clientes" aria-pressed="false">Clientes</button>
     <button type="button" class="seg-btn" title="Quién puede ver y editar pedidos, comprar y ajustar" data-tab="usuarios" aria-pressed="false">Usuarios</button>
     <button type="button" class="seg-btn" title="Proceso, precios y almacén de los pedidos" data-tab="config" aria-pressed="false">Configuración</button>{% endif %}
@@ -62,14 +63,26 @@
     <thead><tr><th>Clave</th><th>Artículo</th><th>Familia</th><th class="num">Existencia</th><th>Unidad</th><th class="num">Costo</th><th class="num">Valor</th></tr></thead>
     <tbody id="stockRows"></tbody></table></div>
   <div id="stockPager" class="pager"></div>
-  <div class="panel-head section-gap">
-    <h2>Movimientos</h2>
-    <select id="movementKind" class="compact" aria-label="Tipo de movimiento"></select>
+</section>
+{% endif %}
+
+{% if access.documents %}
+<section data-panel="documentos" class="panel" hidden>
+  <h2>Documentos de almacén</h2>
+  <p class="muted small">Cada movimiento genera un documento con número consecutivo. Busca por número (T001-0001), proveedor, referencia o artículo.</p>
+  <div class="inline-form doc-filters">
+    <input type="search" id="docSearch" placeholder="Número, proveedor, referencia o artículo…" aria-label="Buscar documento">
+    <select id="docKind" aria-label="Tipo de movimiento"></select>
+    <select id="docWarehouse" aria-label="Almacén"></select>
+    <select id="docUser" aria-label="Quién registró"></select>
+    <label class="doc-date">Desde <input type="date" id="docFrom"></label>
+    <label class="doc-date">Hasta <input type="date" id="docTo"></label>
+    <button type="button" class="btn btn-ghost" id="docClear" title="Quitar la búsqueda y los filtros">Limpiar</button>
   </div>
   <div class="table-wrap"><table class="table table-tight">
-    <thead><tr><th>Folio</th><th>Fecha</th><th>Tipo</th><th>Almacén</th><th>Proveedor / pedido</th><th>Documento</th><th>Capturó</th><th class="num">Total</th><th></th></tr></thead>
-    <tbody id="movementRows"></tbody></table></div>
-  <div id="movementPager" class="pager"></div>
+    <thead><tr><th>Documento</th><th>Fecha</th><th>Tipo</th><th>Almacén</th><th>Proveedor / pedido</th><th>Referencia</th><th>Registró</th><th class="num">Total</th><th></th></tr></thead>
+    <tbody id="docRows"></tbody></table></div>
+  <div id="docPager" class="pager"></div>
 </section>
 {% endif %}
 
@@ -117,15 +130,16 @@
 
 <section data-panel="usuarios" class="panel" hidden>
   <h2>Usuarios con acceso</h2>
-  <p class="muted small">Elige qué miembros del equipo ven o editan pedidos, y quién registra las compras y los ajustes del inventario. La cuenta de la empresa siempre puede todo.</p>
+  <p class="muted small">Elige qué miembros del equipo ven o editan pedidos, y quién hace movimientos de almacén (compras y ajustes) y quién consulta los documentos generados. Cada movimiento pide la contraseña de quien lo hace. La cuenta de la empresa siempre puede todo.</p>
   <div class="table-wrap"><table class="table">
-    <thead><tr><th>Miembro</th><th>Pedidos</th><th>Compras</th><th>Ajustes de inventario</th></tr></thead>
+    <thead><tr><th>Miembro</th><th>Pedidos</th><th>Movimientos: compras</th><th>Movimientos: ajustes</th><th>Consultar documentos</th></tr></thead>
     <tbody id="accessRows"></tbody></table></div>
   <ul class="rules small">
     <li><strong>Ver:</strong> consulta pedidos, precios y tickets.</li>
     <li><strong>Ver y editar:</strong> además surte productos, cambia estados, asigna procesos y cancela.</li>
     <li><strong>Compras:</strong> registra compras y puede recibir los faltantes de un pedido como tarea.</li>
     <li><strong>Ajustes:</strong> registra entradas y salidas de inventario.</li>
+    <li><strong>Consultar documentos:</strong> ve y descarga todos los documentos de almacén, también los de otros usuarios.</li>
   </ul>
 </section>
 
@@ -213,6 +227,7 @@
 <script src="{{ url_for('static', filename='orders_common.js') }}"></script>
 {% if access.inventory %}<script src="{{ url_for('static', filename='movements.js') }}"></script>
 <script src="{{ url_for('static', filename='inventory.js') }}"></script>{% endif %}
+{% if access.documents %}<script src="{{ url_for('static', filename='documents.js') }}"></script>{% endif %}
 {% if access.admin %}<script src="{{ url_for('static', filename='company_catalog.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='company_orders.js') }}"></script>
 {% endblock %}
